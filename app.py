@@ -147,22 +147,36 @@ def format_price_step(val: int) -> str:
     return f"{val / 10000:.1f}억"
 
 
-def format_range_label(title: str, rng: tuple) -> str:
-    lo, hi = rng
-    if lo == 0 and hi == -1:
+def normalize_range(rng, steps: list) -> tuple:
+    """단일 정수·None 등 예상치 못한 타입이 들어와도 안전한 (최소, 최대) 튜플로 보정"""
+    default_rng = (steps[0], steps[-1])
+    if isinstance(rng, (tuple, list)) and len(rng) == 2:
+        lo, hi = rng
+        if lo in steps and hi in steps:
+            if steps.index(lo) > steps.index(hi):
+                lo, hi = hi, lo
+            return (lo, hi)
+    return default_rng
+
+
+def format_range_label(title: str, rng, steps: list) -> str:
+    lo, hi = normalize_range(rng, steps)
+    if lo == steps[0] and hi == steps[-1]:
         return f"{title} 전체"
-    if lo == 0:
+    if lo == hi:
+        return f"{title} {format_price_step(lo)}"
+    if lo == steps[0]:
         return f"{title} ~ {format_price_step(hi)}"
-    if hi == -1:
+    if hi == steps[-1]:
         return f"{title} {format_price_step(lo)} ~"
     return f"{title} {format_price_step(lo)} ~ {format_price_step(hi)}"
 
 
-def apply_price_filter(df_in: pd.DataFrame, sale_range: tuple, dep_range: tuple) -> pd.DataFrame:
+def apply_price_filter(df_in: pd.DataFrame, sale_range, dep_range) -> pd.DataFrame:
     if df_in.empty:
         return df_in
-    s_min, s_max = sale_range
-    d_min, d_max = dep_range
+    s_min, s_max = normalize_range(sale_range, SALE_STEPS)
+    d_min, d_max = normalize_range(dep_range, DEPOSIT_STEPS)
     is_sale = df_in["trade_type"] == "매매"
     sale_ok = is_sale & (df_in["price_man"] >= s_min)
     if s_max != -1:
@@ -199,7 +213,6 @@ def calc_col_width(
 
 @st.cache_data(ttl=300, show_spinner=False)
 def get_db_overview():
-    """초기 화면 DB 요약 및 1클릭 체험용 인기 단지 추출"""
     if not os.path.exists(DB_PATH):
         return None
     try:
@@ -231,8 +244,7 @@ def _apply_quick_search(apt_name: str):
 
 
 def _reset_price_filters():
-    st.session_state["filter_sale_range"] = (SALE_STEPS[0], SALE_STEPS[-1])
-    st.session_state["filter_dep_range"] = (DEPOSIT_STEPS[0], DEPOSIT_STEPS[-1])
+    st.session_state["price_reset_ver"] = st.session_state.get("price_reset_ver", 0) + 1
 
 
 def geocode_address(query: str):
@@ -283,7 +295,6 @@ def get_target_mask(df_in: pd.DataFrame, target_name: str, is_addr: bool) -> pd.
 
 @st.cache_data(ttl=86400, show_spinner=False)
 def _fetch_kakao_category_all_cached(code: str, lon: float, lat: float, radius: int, max_pages: int = 3):
-    """카카오 카테고리 검색 전 페이지(최대 3페이지=45건) 수집 후 24시간 캐싱"""
     if not KAKAO_REST_KEY:
         raise RuntimeError("KAKAO_REST_KEY missing")
     headers = {"Authorization": f"KakaoAK {KAKAO_REST_KEY}"}
@@ -324,7 +335,6 @@ def _fetch_kakao_category_all_cached(code: str, lon: float, lat: float, radius: 
 
 @st.cache_data(ttl=86400, show_spinner=False)
 def _fetch_kakao_keyword_all_cached(query: str, code: str, lon: float, lat: float, radius: int, max_pages: int = 3):
-    """카카오 키워드 검색(카테고리 지정) 전 페이지 수집 후 24시간 캐싱"""
     if not KAKAO_REST_KEY:
         raise RuntimeError("KAKAO_REST_KEY missing")
     headers = {"Authorization": f"KakaoAK {KAKAO_REST_KEY}"}
@@ -404,7 +414,6 @@ def _parse_kakao_docs(data: dict, center_lat: float, center_lon: float, max_radi
 
 
 def _classify_k12_school(item: dict):
-    """초·중·고 정교 분류 (하위 부속시설·대학·유치원 제외)"""
     name = item["name"]
     cat = item["cat_name"]
     combined = f"{name} {cat}"
@@ -432,7 +441,6 @@ def _classify_k12_school(item: dict):
 
 
 def get_living_infra(lat: float, lon: float) -> dict:
-    """전 페이지 수집 + 학교(초·중·고) 키워드 분리 검색으로 누락을 최소화한 입지 수집"""
     infra = {
         "ok": True,
         "error": None,
@@ -484,7 +492,6 @@ def get_living_infra(lat: float, lon: float) -> dict:
             results[code] = None
             errors += 1
 
-    # 학교(1.5km): 통합 카테고리 + 초·중·고 개별 키워드 검색 병합·중복 제거
     school_radius = 1500
     school_raw_docs = []
     school_seen_ids = set()
@@ -680,7 +687,6 @@ def build_interactive_infra_html(
     sc_brief: str,
     mart_brief: str,
 ) -> str:
-    # 1.5km 학교 반경까지 한눈에 보이도록 zoom 14 기본 적용
     m = folium.Map(
         location=[center_lat, center_lon],
         zoom_start=14,
@@ -708,7 +714,6 @@ def build_interactive_infra_html(
     high_items = [x for x in infra["schools"] if x.get("school_type") == "고"]
     etc_items = [x for x in infra["schools"] if x.get("school_type") not in ("초", "중", "고")]
 
-    # 반경 동심원 (500m · 1km · 1.5km · 2km)
     fg_rings = folium.FeatureGroup(name="📏 반경 동심원 (500m~2km)", show=True, control=True)
     for r_m, r_color, r_label, r_weight in [
         (500, "#0284C7", "500m (도보 ~9분)", 2),
@@ -744,7 +749,6 @@ def build_interactive_infra_html(
             ),
         ).add_to(fg_rings)
 
-    # 직선 연결선 레이어
     fg_link_subway = folium.FeatureGroup(name="link_subway", show=True, control=False)
     fg_link_elem = folium.FeatureGroup(name="link_elem", show=True, control=False)
     fg_link_mid = folium.FeatureGroup(name="link_mid", show=False, control=False)
@@ -768,7 +772,6 @@ def build_interactive_infra_html(
                 tooltip=f"{ln_label} 직선 {item['dist_m']}m (도보 약 {item['walk_min']}분 추정)",
             ).add_to(fg_ln)
 
-    # 카테고리별 마커 레이어
     fg_subway = folium.FeatureGroup(name=f"🚇 지하철역 ({len(infra['subways'])}곳)", show=True, control=True)
     fg_elem = folium.FeatureGroup(name=f"🟢 초등학교 ({len(elem_items)}곳)", show=True, control=True)
     fg_mid = folium.FeatureGroup(name=f"🩵 중학교 ({len(mid_items)}곳)", show=True, control=True)
@@ -852,7 +855,6 @@ def build_interactive_infra_html(
             popup=folium.Popup(_make_infra_popup_html("지하철역 (2km)", item, INFRA_COLORS["subway"]), max_width=260),
         ).add_to(fg_subway)
 
-    # 라벨 레이어
     fg_core_labels = folium.FeatureGroup(name="lbl_core", show=True, control=False)
     core_entries = []
     if infra.get("subway"):
@@ -867,7 +869,6 @@ def build_interactive_infra_html(
         core_entries.append((infra["nearest_mart"], INFRA_COLORS["mart"], "🛒", True))
     _place_smart_labels(fg_core_labels, core_entries, center_lat, center_lon)
 
-    # 학교 전체 보기 시 초·중·고 균형 라벨 (각 상위 4곳)
     fg_lbl_school_overview = folium.FeatureGroup(name="lbl_school_overview", show=False, control=False)
     ov_entries = (
         [(x, INFRA_COLORS["elem"], "🏫", False) for x in elem_items[:4]]
@@ -1442,7 +1443,6 @@ st.markdown(
         color: #3C1E1E !important; font-size: 0.8rem !important; font-weight: 700 !important;
     }
 
-    /* 사이드바 네이버 스타일 가격 헤더 & 눈금 */
     .sb-price-box {
         background: rgba(255, 255, 255, 0.78); border: 1.5px solid #F0D400;
         border-radius: 12px; padding: 6px 10px; margin: 4px 0 2px 0;
@@ -1472,6 +1472,31 @@ st.markdown(
         display: inline-block; background: #FFFFFF; color: #3C1E1E; font-size: 0.88rem;
         padding: 7px 15px; border-radius: 16px 16px 16px 4px;
         box-shadow: 0 2px 8px rgba(60, 30, 30, 0.07); margin-bottom: 0.75rem;
+    }
+
+    /* 단지명 미입력 시 친절한 다음 단계 안내 배너 */
+    .lp-guide-banner {
+        background: #FFF6BF; border: 2.5px solid #3C1E1E; border-radius: 22px 22px 22px 6px;
+        padding: 18px 22px; margin: 4px 0 14px 0;
+        box-shadow: 0 6px 18px rgba(60, 30, 30, 0.12);
+    }
+    .lp-guide-title {
+        font-family: 'Jua', 'Noto Sans KR', sans-serif; font-size: 1.28rem;
+        color: #3C1E1E; margin-bottom: 6px;
+    }
+    .lp-guide-badges { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 10px 0; }
+    .lp-guide-badge {
+        display: inline-block; background: #3C1E1E; color: #FEE500;
+        font-size: 0.8rem; font-weight: 700; padding: 4px 11px; border-radius: 999px;
+    }
+    .lp-guide-desc { font-size: 0.93rem; color: #3C1E1E; line-height: 1.5; margin-bottom: 10px; }
+    .lp-guide-steps { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
+    .lp-guide-step {
+        background: #FFFFFF; border: 1.5px solid #EAB308; border-radius: 14px;
+        padding: 10px 13px; font-size: 0.87rem; color: #3C1E1E; line-height: 1.45;
+    }
+    @media (max-width: 768px) {
+        .lp-guide-steps { grid-template-columns: 1fr; }
     }
 
     /* 초기 화면 후킹 랜딩 UI */
@@ -1542,7 +1567,6 @@ st.markdown(
         background: #FFFFFF; color: #3C1E1E; border: 1.5px solid #3C1E1E;
         border-radius: 999px; padding: 5px 12px; font-size: 0.82rem; font-weight: 700;
     }
-    /* 초기 화면 빠른 체험 버튼 스타일 */
     div[data-testid="stMain"] button[kind="secondary"],
     div[data-testid="stMain"] button[data-testid="stBaseButton-secondary"] {
         background: #FFFFFF !important; border: 2px solid #3C1E1E !important;
@@ -1632,15 +1656,19 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-# 세션 기본값 초기화
+# 이전 세션에 잘못 저장된 단일 정수 키 정리
+st.session_state.pop("filter_sale_range", None)
+st.session_state.pop("filter_dep_range", None)
+
 st.session_state.setdefault("searched", False)
 st.session_state.setdefault("search_address_input", "")
+st.session_state.setdefault("price_reset_ver", 0)
 for t_name in TRADE_TYPES:
     st.session_state.setdefault(f"filter_type_{t_name}", True)
 for a_label in AREA_GROUPS:
     st.session_state.setdefault(f"filter_area_{a_label}", True)
-st.session_state.setdefault("filter_sale_range", (SALE_STEPS[0], SALE_STEPS[-1]))
-st.session_state.setdefault("filter_dep_range", (DEPOSIT_STEPS[0], DEPOSIT_STEPS[-1]))
+
+empty_search_clicked = False
 
 with st.sidebar:
     st.markdown('<div class="kakao-brand-badge">💛 실거래 톡톡</div>', unsafe_allow_html=True)
@@ -1651,7 +1679,11 @@ with st.sidebar:
     )
     radius_km = st.slider("검색 반경 (km)", 1.0, 5.0, 2.0, 0.5)
     if st.button("🔍 시세 조회", type="primary"):
-        st.session_state.searched = True
+        if address and address.strip():
+            st.session_state.searched = True
+        else:
+            st.session_state.searched = False
+            empty_search_clicked = True
 
     st.divider()
     st.markdown("**📌 거래 구분**")
@@ -1668,34 +1700,44 @@ with st.sidebar:
     st.divider()
     st.markdown("**💰 가격 필터**")
 
-    sale_cur_text = format_range_label("매매가", st.session_state["filter_sale_range"]).replace("매매가 ", "")
-    st.markdown(
-        f'<div class="sb-price-box"><span>매매가</span><span class="sb-price-val">{html.escape(sale_cur_text)}</span></div>',
-        unsafe_allow_html=True,
-    )
-    sale_range = st.select_slider(
+    ver = st.session_state["price_reset_ver"]
+
+    # 매매가 구간 슬라이더 (value를 2-튜플로 명시하여 단일 정수 변형 차단)
+    sale_header_slot = st.empty()
+    sale_raw = st.select_slider(
         "매매가 범위",
         options=SALE_STEPS,
+        value=(SALE_STEPS[0], SALE_STEPS[-1]),
         format_func=format_price_step,
-        key="filter_sale_range",
+        key=f"sale_slider_{ver}",
         label_visibility="collapsed",
+    )
+    sale_range = normalize_range(sale_raw, SALE_STEPS)
+    sale_cur_text = format_range_label("매매가", sale_range, SALE_STEPS).replace("매매가 ", "")
+    sale_header_slot.markdown(
+        f'<div class="sb-price-box"><span>매매가</span><span class="sb-price-val">{html.escape(sale_cur_text)}</span></div>',
+        unsafe_allow_html=True,
     )
     st.markdown(
         '<div class="sb-ticks"><span>최소</span><span>2.5억</span><span>5억</span><span>9억</span><span>최대</span></div>',
         unsafe_allow_html=True,
     )
 
-    dep_cur_text = format_range_label("보증금", st.session_state["filter_dep_range"]).replace("보증금 ", "")
-    st.markdown(
-        f'<div class="sb-price-box"><span>보증금 (전·월세)</span><span class="sb-price-val">{html.escape(dep_cur_text)}</span></div>',
-        unsafe_allow_html=True,
-    )
-    dep_range = st.select_slider(
+    # 보증금 구간 슬라이더 (전·월세)
+    dep_header_slot = st.empty()
+    dep_raw = st.select_slider(
         "보증금 범위",
         options=DEPOSIT_STEPS,
+        value=(DEPOSIT_STEPS[0], DEPOSIT_STEPS[-1]),
         format_func=format_price_step,
-        key="filter_dep_range",
+        key=f"dep_slider_{ver}",
         label_visibility="collapsed",
+    )
+    dep_range = normalize_range(dep_raw, DEPOSIT_STEPS)
+    dep_cur_text = format_range_label("보증금", dep_range, DEPOSIT_STEPS).replace("보증금 ", "")
+    dep_header_slot.markdown(
+        f'<div class="sb-price-box"><span>보증금 (전·월세)</span><span class="sb-price-val">{html.escape(dep_cur_text)}</span></div>',
+        unsafe_allow_html=True,
     )
     st.markdown(
         '<div class="sb-ticks"><span>최소</span><span>7천만</span><span>3억</span><span>7억</span><span>최대</span></div>',
@@ -1703,6 +1745,17 @@ with st.sidebar:
     )
 
     st.button("↺ 가격 필터 초기화", on_click=_reset_price_filters, key="btn_reset_price")
+
+sale_badge = format_range_label("매매가", sale_range, SALE_STEPS)
+dep_badge = format_range_label("보증금", dep_range, DEPOSIT_STEPS)
+price_filter_changed = (
+    sale_range != (SALE_STEPS[0], SALE_STEPS[-1])
+    or dep_range != (DEPOSIT_STEPS[0], DEPOSIT_STEPS[-1])
+)
+other_filter_changed = (
+    any(not st.session_state[f"filter_type_{t}"] for t in TRADE_TYPES)
+    or any(not st.session_state[f"filter_area_{a}"] for a in AREA_GROUPS)
+)
 
 st.markdown(
     '<div class="kakao-title-wrap"><div class="kakao-title-bubble">'
@@ -1714,14 +1767,15 @@ st.markdown(
 if st.session_state.searched and address and address.strip():
     coord = geocode_address(address.strip())
     if not coord:
-        st.error("주소를 찾지 못했습니다. 아파트명, 도로명 또는 지번 주소를 다시 확인해 주세요.")
+        st.warning(
+            "입력하신 주소나 단지명을 찾지 못했어요. "
+            "띄어쓰기·오타를 확인하거나 도로명·지번 주소(예: 도화동 1011)로 다시 입력한 뒤 [시세 조회]를 눌러주세요."
+        )
         st.stop()
 
     center_lat, center_lon, matched_label, target_name, is_addr = coord
-    sale_badge = format_range_label("매매가", sale_range)
-    dep_badge = format_range_label("보증금", dep_range)
     filter_hint = ""
-    if sale_range != (SALE_STEPS[0], SALE_STEPS[-1]) or dep_range != (DEPOSIT_STEPS[0], DEPOSIT_STEPS[-1]):
+    if price_filter_changed:
         filter_hint = f' &nbsp;|&nbsp; 💰 <b>{html.escape(sale_badge)} · {html.escape(dep_badge)}</b>'
 
     st.markdown(
@@ -1764,7 +1818,6 @@ if st.session_state.searched and address and address.strip():
     target_df = filtered[filtered["is_target"]].copy() if not filtered.empty else pd.DataFrame(columns=filtered.columns)
     nearby_df = filtered[~filtered["is_target"]].copy() if not filtered.empty else pd.DataFrame(columns=filtered.columns)
 
-    # [상단 전체 폭] 실거래가 반경 지도 (200건 자르기 해제 → 단지별 통합 전체 표시)
     nearby_map_df = pd.DataFrame()
     if not nearby_df.empty:
         tmp_map = nearby_df.dropna(subset=["lat", "lon"]).copy()
@@ -1844,9 +1897,12 @@ if st.session_state.searched and address and address.strip():
     folium.LayerControl(position="topright", collapsed=True).add_to(m)
     st_folium(m, use_container_width=True, height=420, returned_objects=[], key="trade_radius_map")
 
-    # [중단 2단] 왼쪽: 검색 아파트 / 오른쪽: 주변 단지
     col1, col2 = st.columns(2)
     selected_apt_name = None
+    empty_filter_msg = (
+        f"현재 조건({sale_badge} · {dep_badge})에 맞는 거래가 없어요. "
+        "왼쪽 [가격 필터 초기화]를 누르거나 체크박스를 넓혀 보세요."
+    )
 
     with col1:
         st.subheader(f"⭐ 검색 아파트 실거래 정보 ({len(target_df)}건)")
@@ -1857,7 +1913,7 @@ if st.session_state.searched and address and address.strip():
         else:
             st.metric(f"{target_name} 평균 거래금액", "-")
             st.caption("선택한 거래 구분·면적·가격 조건에 맞는 거래가 없어요.")
-            st.info("조건에 맞는 실거래 내역이 없습니다. 왼쪽 필터를 넓혀 보세요.")
+            st.info(empty_filter_msg)
 
     with col2:
         st.subheader(f"🏘️ 주변 단지 실거래 내역 ({len(nearby_df)}건)")
@@ -1881,7 +1937,7 @@ if st.session_state.searched and address and address.strip():
         else:
             st.metric("주변 단지 평균 거래금액 (선택 조건 기준)", "-")
             st.caption("선택한 거래 구분·면적·가격 조건에 맞는 거래가 없어요.")
-            st.info("조건에 맞는 주변 단지 거래 데이터가 없습니다. 왼쪽 필터를 넓혀 보세요.")
+            st.info(empty_filter_msg)
 
     if selected_apt_name:
         st.divider()
@@ -1891,9 +1947,7 @@ if st.session_state.searched and address and address.strip():
             st.metric(f"{selected_apt_name} 평균 거래금액", format_krw_price(int(sel_df["price_man"].mean())))
             render_trade_table(format_trade_df(sel_df), height=320)
 
-    # ==========================================================
     # 검색 아파트 매수·시세 판단 보조 보드
-    # ==========================================================
     st.divider()
     search_keyword = clean_search_keyword(target_name)
     insights = calc_target_insights(target_all_df, nearby_all_df)
@@ -1943,7 +1997,6 @@ if st.session_state.searched and address and address.strip():
             else:
                 st.info("월별 추이를 그릴 거래 날짜 데이터가 없습니다.")
 
-    # ② 역세권·생활 입지: 서브 요약 카드(3x2) → 메인 클릭 필터 지도
     st.subheader("📍 역세권·생활 입지 시각화 (누락 보정 · 24시간 캐시)")
     if infra["ok"]:
         sub = infra["subway"]
@@ -2002,7 +2055,6 @@ if st.session_state.searched and address and address.strip():
     else:
         st.info(infra["error"])
 
-    # ③ 객관 수치 기반 강점·유의 2단 말풍선
     st.subheader("💬 시세·입지 객관 체크 포인트")
     pos_items, caution_items = build_rule_badges(insights, infra)
     b1, b2 = st.columns(2)
@@ -2021,7 +2073,6 @@ if st.session_state.searched and address and address.strip():
 
     st.caption("※ 준공연도·세대수·주차대수·용적률/건폐율·인근 청약 공고는 공공데이터포털 3종(공동주택 기본·건축물대장·청약홈) 활용 승인 후 2단계로 연동할 수 있습니다.")
 
-    # ④ 원클릭 외부 확인 버튼
     st.subheader("🔎 최신 호재·민원·학군 원클릭 직접 확인")
     link_items = [
         ("🚆 교통·개발 뉴스", f"https://search.naver.com/search.naver?where=news&query={quote(search_keyword + ' 교통 개발')}"),
@@ -2045,21 +2096,51 @@ if st.session_state.searched and address and address.strip():
         unsafe_allow_html=True,
     )
 else:
-    # ==========================================================
-    # 검색 전 후킹형 랜딩 화면 (사용법 + 핵심 장점 + 1클릭 체험)
-    # ==========================================================
+    # 검색 전 안내 배너 (빈 검색 클릭 / 가격·필터 선조정 시 다음 단계 안내)
     db_info = get_db_overview()
 
-    st.markdown(
-        '<div class="lp-hero">'
-        '<div class="lp-chip">🔥 부동산 호가 거품 판독기 · 무료 공개</div>'
-        '<div class="lp-hero-title">집 사기 전, <span class="lp-hero-hl">호가만 믿고 계약</span>하실 건가요?</div>'
-        '<div class="lp-hero-sub">실제 찍힌 <b>국토부 실거래가</b>부터 옆 단지 비교, <b>역·초중고·마트 입지 지도</b>, 전세가율·객관 체크포인트까지!<br/>'
-        '여러 사이트를 떠돌 필요 없이 <b>딱 3초 만에 한 화면</b>에서 비교해 보세요.</div>'
-        '<div class="lp-cta-hint">👈 왼쪽에 궁금한 아파트명을 입력하고 [시세 조회]를 누르거나, 아래 인기 단지를 눌러 바로 체험해 보세요!</div>'
-        '</div>',
-        unsafe_allow_html=True,
-    )
+    if empty_search_clicked or price_filter_changed or other_filter_changed:
+        badges_html = ""
+        if price_filter_changed:
+            badges_html = (
+                f'<div class="lp-guide-badges">'
+                f'<span class="lp-guide-badge">현재 설정: {html.escape(sale_badge)}</span>'
+                f'<span class="lp-guide-badge">{html.escape(dep_badge)}</span>'
+                f'</div>'
+            )
+        if empty_search_clicked:
+            g_title = "✍️ 아직 조회할 아파트명이 입력되지 않았어요!"
+            g_desc = "에러가 아니라 검색어만 비어 있는 상태예요. 아래 두 가지 방법 중 하나로 바로 이어가 보세요!"
+        elif price_filter_changed:
+            g_title = "💰 설정하신 가격 조건을 잘 저장해 두었어요!"
+            g_desc = "아직 조회할 아파트가 정해지지 않아 결과 표를 띄울 수 없어요. 아래 다음 단계를 따라 주시면 방금 맞추신 가격대로 바로 필터링해 보여드려요!"
+        else:
+            g_title = "🧩 선택하신 거래 구분·면적 조건을 저장해 두었어요!"
+            g_desc = "아직 조회할 아파트가 입력되지 않았어요. 아래 다음 단계를 따라 주시면 선택하신 조건 그대로 바로 조회됩니다!"
+
+        st.markdown(
+            f'<div class="lp-guide-banner">'
+            f'<div class="lp-guide-title">{g_title}</div>'
+            f'{badges_html}'
+            f'<div class="lp-guide-desc">{g_desc}</div>'
+            f'<div class="lp-guide-steps">'
+            f'<div class="lp-guide-step"><b>방법 1 · 직접 검색</b><br/>왼쪽 <b>[기준 주소 또는 아파트명 입력]</b> 칸에 단지명(예: 더샵인천스카이타워1단지)을 적은 뒤 <b>[🔍 시세 조회]</b> 버튼을 눌러주세요.</div>'
+            f'<div class="lp-guide-step"><b>방법 2 · 1초 체험 (더 빠른 방법)</b><br/>바로 아래 <b>[⚡ 인기 단지 버튼]</b> 중 하나를 누르면 입력 없이 설정하신 조건으로 즉시 조회됩니다!</div>'
+            f'</div>'
+            f'</div>',
+            unsafe_allow_html=True,
+        )
+    else:
+        st.markdown(
+            '<div class="lp-hero">'
+            '<div class="lp-chip">🔥 부동산 호가 거품 판독기 · 무료 공개</div>'
+            '<div class="lp-hero-title">집 사기 전, <span class="lp-hero-hl">호가만 믿고 계약</span>하실 건가요?</div>'
+            '<div class="lp-hero-sub">실제 찍힌 <b>국토부 실거래가</b>부터 옆 단지 비교, <b>역·초중고·마트 입지 지도</b>, 전세가율·객관 체크포인트까지!<br/>'
+            '여러 사이트를 떠돌 필요 없이 <b>딱 3초 만에 한 화면</b>에서 비교해 보세요.</div>'
+            '<div class="lp-cta-hint">👈 왼쪽에 궁금한 아파트명을 입력하고 [시세 조회]를 누르거나, 아래 인기 단지를 눌러 바로 체험해 보세요!</div>'
+            '</div>',
+            unsafe_allow_html=True,
+        )
 
     if db_info and db_info["top_apts"]:
         st.markdown('<div class="lp-section-title">⚡ 타이핑 없이 1초 체험! (DB 거래량 TOP 단지)</div>', unsafe_allow_html=True)

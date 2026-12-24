@@ -57,6 +57,16 @@ def classify_area(area_m2: float) -> str:
     return "100㎡ 이상"
 
 
+def format_area_with_pyeong(area_m2) -> str:
+    """전용 면적(㎡)을 '84.84㎡ (25.7평)' 형식으로 변환"""
+    try:
+        val = float(area_m2)
+    except (ValueError, TypeError):
+        return "-"
+    pyeong = val / 3.305785
+    return f"{val:.2f}㎡ ({pyeong:.1f}평)"
+
+
 def format_krw_price(price_man) -> str:
     """만원 단위 정수를 '3억 6510만원' 형식으로 변환"""
     try:
@@ -123,9 +133,10 @@ def geocode_address(query: str):
 
 
 def format_trade_df(df: pd.DataFrame) -> pd.DataFrame:
-    """지정한 7개 컬럼 순서와 한글 이름, 숫자형 억/만원 금액 표기로 변환"""
+    """지정한 7개 컬럼 순서와 한글 이름, 면적(평), 숫자형 억/만원 금액 표기로 변환"""
     out = df.sort_values(by="deal_date", ascending=False).reset_index(drop=True).copy()
     out["No."] = out.index + 1
+    out["전용면적_표기"] = out["area_m2"].apply(format_area_with_pyeong)
     out["실거래가_표기"] = out["price_man"].apply(format_krw_price)
     out["매물 및 호가 보러가기"] = out["apt_name"].apply(
         lambda x: f"https://new.land.naver.com/search?query={quote(str(x) + ' 아파트')}"
@@ -135,7 +146,7 @@ def format_trade_df(df: pd.DataFrame) -> pd.DataFrame:
             "No.",
             "apt_name",
             "trade_type",
-            "area_m2",
+            "전용면적_표기",
             "실거래가_표기",
             "deal_date",
             "매물 및 호가 보러가기",
@@ -144,7 +155,7 @@ def format_trade_df(df: pd.DataFrame) -> pd.DataFrame:
         columns={
             "apt_name": "아파트 이름",
             "trade_type": "거래 구분",
-            "area_m2": "전용 면적",
+            "전용면적_표기": "전용면적 (평)",
             "실거래가_표기": "실거래가",
             "deal_date": "거래 날짜",
         }
@@ -157,14 +168,10 @@ def render_trade_table(
     selectable: bool = False,
     key: str = None,
 ):
-    area_strs = [
-        f"{float(v):.2f} ㎡" if pd.notna(v) else "-"
-        for v in display_df["전용 면적"]
-    ]
     w_no = calc_col_width(display_df["No."], "No.", px_per_unit=6.5, padding=16, min_w=44, max_w=64)
     w_apt = calc_col_width(display_df["아파트 이름"], "아파트 이름", px_per_unit=6.6, padding=18, min_w=95, max_w=190)
     w_type = calc_col_width(display_df["거래 구분"], "거래 구분", px_per_unit=6.6, padding=14, min_w=68, max_w=90)
-    w_area = calc_col_width(area_strs, "전용 면적", px_per_unit=6.6, padding=14, min_w=72, max_w=95)
+    w_area = calc_col_width(display_df["전용면적 (평)"], "전용면적 (평)", px_per_unit=7.2, padding=20, min_w=128, max_w=165)
     w_price = calc_col_width(display_df["실거래가"], "실거래가", px_per_unit=6.6, padding=16, min_w=82, max_w=125)
     w_date = calc_col_width(display_df["거래 날짜"], "거래 날짜", px_per_unit=6.6, padding=16, min_w=88, max_w=105)
     w_link = calc_col_width(["보러가기"], "매물 및 호가 보러가기", px_per_unit=6.5, padding=14, min_w=90, max_w=148)
@@ -175,7 +182,7 @@ def render_trade_table(
             "No.": st.column_config.NumberColumn("No.", width=w_no),
             "아파트 이름": st.column_config.TextColumn("아파트 이름", width=w_apt),
             "거래 구분": st.column_config.TextColumn("거래 구분", width=w_type),
-            "전용 면적": st.column_config.NumberColumn("전용 면적", format="%.2f ㎡", width=w_area),
+            "전용면적 (평)": st.column_config.TextColumn("전용면적 (평)", width=w_area),
             "실거래가": st.column_config.TextColumn("실거래가", width=w_price),
             "거래 날짜": st.column_config.TextColumn("거래 날짜", width=w_date),
             "매물 및 호가 보러가기": st.column_config.LinkColumn(
@@ -356,7 +363,8 @@ if st.session_state.searched and address:
     # 주변 아파트 마커: 보라색(#9333EA)
     for _, row in nearby_df.head(200).iterrows():
         price_str = format_krw_price(row["price_man"])
-        popup = f"{row['apt_name']} | {row['trade_type']} | {price_str} | {row['area_m2']}㎡ | {row['거리(km)']}km"
+        area_str = format_area_with_pyeong(row["area_m2"])
+        popup = f"{row['apt_name']} | {row['trade_type']} | {price_str} | {area_str} | {row['거리(km)']}km"
         folium.CircleMarker(
             [row["lat"], row["lon"]],
             radius=5,

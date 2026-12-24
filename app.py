@@ -35,6 +35,45 @@ def normalize_name(name: str) -> str:
     return s.lower()
 
 
+def format_krw_price(price_man) -> str:
+    """만원 단위 정수를 '5억 7천 6백만원' 형식으로 변환"""
+    try:
+        val = int(round(float(price_man)))
+    except (ValueError, TypeError):
+        return "-"
+
+    if val <= 0:
+        return "0원"
+
+    eok = val // 10000
+    rest = val % 10000
+
+    parts = []
+    if eok > 0:
+        parts.append(f"{eok}억")
+
+    if rest > 0:
+        cheon = rest // 1000
+        baek = (rest % 1000) // 100
+        sip = (rest % 100) // 10
+        il = rest % 10
+
+        sub_parts = []
+        if cheon > 0:
+            sub_parts.append(f"{cheon}천")
+        if baek > 0:
+            sub_parts.append(f"{baek}백")
+        if sip > 0:
+            sub_parts.append(f"{sip}십")
+        if il > 0:
+            sub_parts.append(f"{il}")
+
+        parts.append(" ".join(sub_parts) + "만원")
+        return " ".join(parts)
+    else:
+        return " ".join(parts) + "원"
+
+
 def geocode_address(query: str):
     headers = {"Authorization": f"KakaoAK {KAKAO_REST_KEY}"}
 
@@ -59,9 +98,10 @@ def geocode_address(query: str):
 
 
 def format_trade_df(df: pd.DataFrame) -> pd.DataFrame:
-    """지정한 7개 컬럼 순서와 한글 이름으로 표 데이터 변환"""
+    """지정한 7개 컬럼 순서와 한글 이름, 한글 금액 표기로 표 데이터 변환"""
     out = df.sort_values(by="deal_date", ascending=False).reset_index(drop=True).copy()
     out["No."] = out.index + 1
+    out["실거래가_표기"] = out["price_man"].apply(format_krw_price)
     out["매물 및 호가 보러가기"] = out["apt_name"].apply(
         lambda x: f"https://new.land.naver.com/search?query={quote(str(x) + ' 아파트')}"
     )
@@ -71,7 +111,7 @@ def format_trade_df(df: pd.DataFrame) -> pd.DataFrame:
             "apt_name",
             "trade_type",
             "area_m2",
-            "price_man",
+            "실거래가_표기",
             "deal_date",
             "매물 및 호가 보러가기",
         ]
@@ -80,20 +120,19 @@ def format_trade_df(df: pd.DataFrame) -> pd.DataFrame:
             "apt_name": "아파트 이름",
             "trade_type": "거래 구분",
             "area_m2": "전용 면적",
-            "price_man": "실거래가",
+            "실거래가_표기": "실거래가",
             "deal_date": "거래 날짜",
         }
     )
 
 
-def render_trade_table(display_df: pd.DataFrame, height: int = 420):
-    st.dataframe(
-        display_df,
+def render_trade_table(display_df: pd.DataFrame, height: int = 420, selectable: bool = False, key: str = None):
+    kwargs = dict(
         hide_index=True,
         column_config={
             "No.": st.column_config.NumberColumn("No.", width="small"),
             "전용 면적": st.column_config.NumberColumn("전용 면적", format="%.2f ㎡"),
-            "실거래가": st.column_config.NumberColumn("실거래가", format="%d 만원"),
+            "실거래가": st.column_config.TextColumn("실거래가"),
             "매물 및 호가 보러가기": st.column_config.LinkColumn(
                 "매물 및 호가 보러가기",
                 display_text="보러가기",
@@ -102,6 +141,11 @@ def render_trade_table(display_df: pd.DataFrame, height: int = 420):
         width="stretch",
         height=height,
     )
+    if selectable:
+        kwargs["on_select"] = "rerun"
+        kwargs["selection_mode"] = "single-row"
+        kwargs["key"] = key
+    return st.dataframe(display_df, **kwargs)
 
 
 st.set_page_config(page_title="반경 2km 아파트 시세 분석", layout="wide")
@@ -157,14 +201,14 @@ if st.session_state.searched and address:
             (norm_target and (norm_apt in norm_target or norm_target in norm_apt))
             or (norm_query and (norm_apt in norm_query or norm_query in norm_apt))
         )
-        close_match = row["거리(km)"] <= 0.08  # 좌표 반경 80m 이내
+        close_match = row["거리(km)"] <= 0.08
         return name_match or close_match
 
     is_target = filtered.apply(is_target_row, axis=1) if not filtered.empty else pd.Series(dtype=bool)
     target_df = filtered[is_target].copy() if not filtered.empty else pd.DataFrame(columns=filtered.columns)
     nearby_df = filtered[~is_target].copy() if not filtered.empty else pd.DataFrame(columns=filtered.columns)
 
-    # [상단 전체 폭] 위성지도 (하단 두 표를 합친 가로 폭과 동일)
+    # [상단 전체 폭] 위성지도
     st.subheader(f"반경 {radius_km:g}km 지도 (총 {len(filtered)}건)")
 
     zoom_level = 14 if radius_km <= 2.5 else 13
@@ -183,7 +227,6 @@ if st.session_state.searched and address:
         control=True,
     ).add_to(m)
 
-    # 검색 반경 원
     folium.Circle(
         location=[center_lat, center_lon],
         radius=radius_km * 1000,
@@ -194,9 +237,9 @@ if st.session_state.searched and address:
         fill_opacity=0.06,
     ).add_to(m)
 
-    # 주변 단지 마커
     for _, row in nearby_df.head(200).iterrows():
-        popup = f"{row['apt_name']} | {row['trade_type']} | {row['price_man']:,}만원 | {row['area_m2']}㎡ | {row['거리(km)']}km"
+        price_str = format_krw_price(row["price_man"])
+        popup = f"{row['apt_name']} | {row['trade_type']} | {price_str} | {row['area_m2']}㎡ | {row['거리(km)']}km"
         folium.CircleMarker(
             [row["lat"], row["lon"]],
             radius=5,
@@ -208,7 +251,6 @@ if st.session_state.searched and address:
             fill_opacity=0.85,
         ).add_to(m)
 
-    # 검색 대상 물건 전용 표시 (강조 원 + 빨간 별 마커 + 상시 라벨)
     folium.Circle(
         location=[center_lat, center_lon],
         radius=120,
@@ -241,14 +283,15 @@ if st.session_state.searched and address:
     folium.LayerControl(position="topright").add_to(m)
     st_folium(m, use_container_width=True, height=480, returned_objects=[])
 
-    # [하단 2단] 왼쪽: 검색 아파트 실거래 정보 / 오른쪽: 주변 단지 실거래 내역
+    # [하단 2단] 왼쪽: 검색 아파트 / 오른쪽: 주변 단지
     col1, col2 = st.columns(2)
+    selected_apt_name = None
 
     with col1:
         st.subheader(f"★ 검색 아파트 실거래 정보 ({len(target_df)}건)")
         if not target_df.empty:
             target_avg = int(target_df["price_man"].mean())
-            st.metric(f"{target_name} 평균 거래금액", f"{target_avg:,}만원")
+            st.metric(f"{target_name} 평균 거래금액", format_krw_price(target_avg))
             render_trade_table(format_trade_df(target_df), height=420)
         else:
             st.info("최근 수집된 기간 내 해당 아파트의 일치하는 실거래 내역이 없습니다.")
@@ -257,7 +300,28 @@ if st.session_state.searched and address:
         st.subheader(f"주변 단지 실거래 내역 ({len(nearby_df)}건)")
         if not nearby_df.empty:
             nearby_avg = int(nearby_df["price_man"].mean())
-            st.metric("주변 단지 평균 거래금액 (선택 조건 기준)", f"{nearby_avg:,}만원")
-            render_trade_table(format_trade_df(nearby_df), height=420)
+            st.metric("주변 단지 평균 거래금액 (선택 조건 기준)", format_krw_price(nearby_avg))
+            st.caption("원하는 행을 클릭하면 아래에 해당 아파트의 세부 거래 내역이 따로 표시됩니다.")
+            nearby_display = format_trade_df(nearby_df)
+            event = render_trade_table(
+                nearby_display,
+                height=392,
+                selectable=True,
+                key="nearby_select_table",
+            )
+            if event and event.selection and event.selection.rows:
+                sel_idx = event.selection.rows[0]
+                if sel_idx < len(nearby_display):
+                    selected_apt_name = nearby_display.iloc[sel_idx]["아파트 이름"]
         else:
             st.info("조건에 맞는 주변 단지 거래 데이터가 없습니다.")
+
+    # [하단 선택 단지 상세] 주변 단지 표에서 행 클릭 시 따로 표시
+    if selected_apt_name:
+        st.divider()
+        sel_df = nearby_df[nearby_df["apt_name"] == selected_apt_name].copy()
+        st.subheader(f"선택 단지 세부 실거래 정보: {selected_apt_name} ({len(sel_df)}건)")
+        if not sel_df.empty:
+            sel_avg = int(sel_df["price_man"].mean())
+            st.metric(f"{selected_apt_name} 평균 거래금액", format_krw_price(sel_avg))
+            render_trade_table(format_trade_df(sel_df), height=320)

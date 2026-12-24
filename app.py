@@ -1,3 +1,4 @@
+import html
 import math
 import os
 import re
@@ -203,19 +204,170 @@ def render_trade_table(
 
 st.set_page_config(
     page_title="호가에 속지말자! 실거래가 시세 분석",
+    page_icon="💬",
     layout="wide",
     initial_sidebar_state="expanded",
 )
 
-# PC·Mac에서 사이드바 고정(자동 숨김/접기 버튼 제거) + 표 가독성을 위한 여백 최적화
+# 카카오톡 모티브 밝고 귀여운 라이트 UI + PC·Mac 사이드바 고정
 st.markdown(
     """
     <style>
+    @import url('https://fonts.googleapis.com/css2?family=Jua&family=Noto+Sans+KR:wght@400;500;700&display=swap');
+
+    /* 메인 채팅방 하늘색 배경 */
+    .stApp {
+        background: linear-gradient(180deg, #D9E8F5 0%, #EAF2F9 100%) !important;
+        color: #3C1E1E !important;
+        font-family: 'Noto Sans KR', sans-serif;
+    }
+    header[data-testid="stHeader"] {
+        background: transparent !important;
+    }
+    p, label, [data-testid="stCaptionContainer"], [data-testid="stMarkdownContainer"] {
+        color: #3C1E1E !important;
+        font-family: 'Noto Sans KR', sans-serif;
+    }
+    h2, h3 {
+        font-family: 'Jua', 'Noto Sans KR', sans-serif !important;
+        color: #3C1E1E !important;
+        letter-spacing: 0.2px;
+        font-size: 1.32rem !important;
+    }
+
+    /* 사이드바: 따뜻한 카카오 옐로우~소프트 크림 그라데이션 */
+    section[data-testid="stSidebar"],
+    section[data-testid="stSidebar"] > div:first-child {
+        background: linear-gradient(180deg, #FEE500 0%, #FFF6BF 26%, #FFFBE0 100%) !important;
+        border-right: 2px solid #F2D857 !important;
+    }
+    section[data-testid="stSidebar"] hr {
+        border-color: rgba(60, 30, 30, 0.16) !important;
+        margin: 0.9rem 0 !important;
+    }
+    section[data-testid="stSidebar"] input {
+        background-color: #FFFFFF !important;
+        color: #3C1E1E !important;
+        border: 2px solid #EED65A !important;
+        border-radius: 14px !important;
+        font-weight: 500 !important;
+    }
+    section[data-testid="stSidebar"] input:focus {
+        border-color: #3C1E1E !important;
+        box-shadow: 0 0 0 2px rgba(60, 30, 30, 0.12) !important;
+    }
+    section[data-testid="stSidebar"] button[kind="primary"],
+    section[data-testid="stSidebar"] button[data-testid="stBaseButton-primary"] {
+        background-color: #3C1E1E !important;
+        color: #FEE500 !important;
+        border: none !important;
+        border-radius: 14px !important;
+        padding: 0.55rem 1.1rem !important;
+        width: 100% !important;
+        box-shadow: 0 4px 10px rgba(60, 30, 30, 0.2) !important;
+        transition: all 0.15s ease;
+    }
+    section[data-testid="stSidebar"] button[kind="primary"]:hover,
+    section[data-testid="stSidebar"] button[data-testid="stBaseButton-primary"]:hover {
+        background-color: #552B2B !important;
+        transform: translateY(-1px);
+    }
+    section[data-testid="stSidebar"] button[kind="primary"] p,
+    section[data-testid="stSidebar"] button[data-testid="stBaseButton-primary"] p {
+        color: #FEE500 !important;
+        font-weight: 700 !important;
+        font-size: 1rem !important;
+    }
+
+    /* 사이드바 상단 귀여운 로고 배지 */
+    .kakao-brand-badge {
+        display: inline-block;
+        background: #3C1E1E;
+        color: #FEE500;
+        font-family: 'Jua', 'Noto Sans KR', sans-serif;
+        font-size: 1.15rem;
+        padding: 8px 16px;
+        border-radius: 18px 18px 18px 4px;
+        margin-bottom: 10px;
+        box-shadow: 0 3px 8px rgba(60, 30, 30, 0.18);
+    }
+
+    /* 메인 제목: 카카오톡 노란 말풍선 */
+    .kakao-title-wrap {
+        margin: 0.2rem 0 0.7rem 0;
+    }
+    .kakao-title-bubble {
+        display: inline-block;
+        background: #FEE500;
+        color: #3C1E1E;
+        font-family: 'Jua', 'Noto Sans KR', sans-serif;
+        font-size: clamp(1.25rem, 2.25vw, 1.95rem);
+        line-height: 1.35;
+        padding: 14px 24px;
+        border-radius: 24px 24px 24px 6px;
+        border: 2px solid #F0D400;
+        box-shadow: 0 5px 14px rgba(60, 30, 30, 0.1);
+    }
+
+    /* 검색 위치: 카카오톡 흰색 수신 말풍선 */
+    .kakao-caption-bubble {
+        display: inline-block;
+        background: #FFFFFF;
+        color: #3C1E1E;
+        font-size: 0.9rem;
+        padding: 7px 15px;
+        border-radius: 16px 16px 16px 4px;
+        box-shadow: 0 2px 8px rgba(60, 30, 30, 0.07);
+        margin-bottom: 0.9rem;
+    }
+
+    /* 평균 거래금액 카드 */
+    div[data-testid="stMetric"] {
+        background: #FFFFFF !important;
+        border: 2px solid #FFF099 !important;
+        border-radius: 18px !important;
+        padding: 14px 18px !important;
+        box-shadow: 0 4px 12px rgba(60, 30, 30, 0.07) !important;
+        margin-bottom: 0.5rem !important;
+    }
+    div[data-testid="stMetricLabel"] p {
+        color: #6B5353 !important;
+        font-weight: 500 !important;
+    }
+    div[data-testid="stMetricValue"] {
+        color: #3C1E1E !important;
+        font-family: 'Jua', 'Noto Sans KR', sans-serif !important;
+    }
+
+    /* 표·지도 둥근 프레임 */
+    div[data-testid="stDataFrame"] {
+        background: #FFFFFF !important;
+        border-radius: 16px !important;
+        border: 2px solid #FFFFFF !important;
+        box-shadow: 0 4px 14px rgba(60, 30, 30, 0.08) !important;
+        overflow: hidden !important;
+    }
+    iframe[title="streamlit_folium.st_folium"] {
+        border-radius: 18px !important;
+        border: 3px solid #FFFFFF !important;
+        box-shadow: 0 6px 18px rgba(60, 30, 30, 0.12) !important;
+    }
+
+    /* 안내 박스 말풍선 스타일 */
+    div[data-testid="stAlert"] {
+        background: #FFFFFF !important;
+        color: #3C1E1E !important;
+        border: 2px solid #FEE500 !important;
+        border-radius: 14px !important;
+        box-shadow: 0 2px 8px rgba(60, 30, 30, 0.06) !important;
+    }
+
+    /* PC·Mac에서 사이드바 고정(자동 숨김/접기 버튼 제거) */
     @media (min-width: 769px) {
         section[data-testid="stSidebar"] {
-            min-width: 240px !important;
-            max-width: 255px !important;
-            width: 245px !important;
+            min-width: 245px !important;
+            max-width: 260px !important;
+            width: 250px !important;
             transform: none !important;
             position: relative !important;
             display: block !important;
@@ -234,9 +386,9 @@ st.markdown(
         }
     }
     .block-container {
-        padding-top: 2rem !important;
-        padding-left: 1.2rem !important;
-        padding-right: 1.2rem !important;
+        padding-top: 1.6rem !important;
+        padding-left: 1.3rem !important;
+        padding-right: 1.3rem !important;
         max-width: 100% !important;
     }
     </style>
@@ -253,25 +405,35 @@ for a_label in AREA_GROUPS:
     st.session_state.setdefault(f"filter_area_{a_label}", True)
 
 with st.sidebar:
+    st.markdown('<div class="kakao-brand-badge">💛 실거래 톡톡</div>', unsafe_allow_html=True)
     address = st.text_input(
         "기준 주소 또는 아파트명 입력",
         placeholder="예: 더샵인천스카이타워1단지, 도화동 1011",
     )
     radius_km = st.slider("검색 반경 (km)", 1.0, 5.0, 2.0, 0.5)
-    if st.button("시세 조회", type="primary"):
+    if st.button("🔍 시세 조회", type="primary"):
         st.session_state.searched = True
 
     st.divider()
-    st.markdown("**거래 구분**")
+    st.markdown("**📌 거래 구분**")
     t_cols = st.columns(len(TRADE_TYPES))
     for idx, t_name in enumerate(TRADE_TYPES):
         t_cols[idx].checkbox(t_name, key=f"filter_type_{t_name}")
 
-    st.markdown("**전용 면적**")
+    st.markdown("**📐 전용 면적**")
     for a_label in AREA_GROUPS:
         st.checkbox(a_label, key=f"filter_area_{a_label}")
 
-st.title("호가에 속지말자! 실거래가만 알면 시세가 보인다!")
+st.markdown(
+    """
+    <div class="kakao-title-wrap">
+        <div class="kakao-title-bubble">
+            💬 호가에 속지말자! 실거래가만 알면 시세가 보인다!
+        </div>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
 
 if st.session_state.searched and address:
     coord = geocode_address(address)
@@ -280,7 +442,11 @@ if st.session_state.searched and address:
         st.stop()
 
     center_lat, center_lon, matched_label, target_name = coord
-    st.caption(f"검색 기준 위치: {matched_label}")
+    safe_label = html.escape(matched_label)
+    st.markdown(
+        f'<div class="kakao-caption-bubble">📍 검색 기준 위치: <b>{safe_label}</b></div>',
+        unsafe_allow_html=True,
+    )
 
     if not os.path.exists(DB_PATH):
         st.warning("apt_data.db 파일이 없습니다. 먼저 collect_data.py를 실행해 주세요.")
@@ -329,7 +495,7 @@ if st.session_state.searched and address:
     nearby_df = filtered[~is_target].copy() if not filtered.empty else pd.DataFrame(columns=filtered.columns)
 
     # [상단 전체 폭] 위성지도
-    st.subheader(f"반경 {radius_km:g}km 지도 (총 {len(filtered)}건)")
+    st.subheader(f"🗺️ 반경 {radius_km:g}km 지도 (총 {len(filtered)}건)")
 
     zoom_level = 14 if radius_km <= 2.5 else 13
     m = folium.Map(location=[center_lat, center_lon], zoom_start=zoom_level, tiles=None)
@@ -390,17 +556,18 @@ if st.session_state.searched and address:
         tooltip=f"[검색 대상] {matched_label}",
         icon=folium.Icon(color="red", icon="star", prefix="fa"),
     ).add_to(m)
+    safe_target = html.escape(str(target_name))
     folium.Marker(
         [center_lat, center_lon],
         icon=folium.DivIcon(
             icon_size=(220, 30),
             icon_anchor=(-18, 22),
             html=(
-                '<div style="background:#FF3B30;color:#FFFFFF;font-size:12px;'
-                'font-weight:700;padding:3px 8px;border-radius:4px;'
-                'border:1px solid #FFFFFF;white-space:nowrap;'
-                'box-shadow:0 2px 6px rgba(0,0,0,0.45);display:inline-block;">'
-                f'★ {target_name}</div>'
+                '<div style="background:#FEE500;color:#3C1E1E;font-size:12px;'
+                'font-weight:700;padding:4px 10px;border-radius:12px 12px 12px 3px;'
+                'border:2px solid #3C1E1E;white-space:nowrap;'
+                'box-shadow:0 3px 8px rgba(0,0,0,0.3);display:inline-block;">'
+                f'★ {safe_target}</div>'
             ),
         ),
     ).add_to(m)
@@ -413,23 +580,23 @@ if st.session_state.searched and address:
     selected_apt_name = None
 
     with col1:
-        st.subheader(f"★ 검색 아파트 실거래 정보 ({len(target_df)}건)")
+        st.subheader(f"⭐ 검색 아파트 실거래 정보 ({len(target_df)}건)")
         if not target_df.empty:
             target_avg = int(target_df["price_man"].mean())
             st.metric(f"{target_name} 평균 거래금액", format_krw_price(target_avg))
-            st.caption("최신 거래 날짜순으로 정렬된 실거래 내역입니다.")
+            st.caption("최신 거래 날짜순으로 정렬된 실거래 내역이에요.")
             render_trade_table(format_trade_df(target_df), height=420)
         else:
             st.metric(f"{target_name} 평균 거래금액", "-")
-            st.caption("선택한 필터 조건에 해당하는 실거래 내역이 없습니다.")
+            st.caption("선택한 필터 조건에 해당하는 실거래 내역이 없어요.")
             st.info("조건에 맞는 실거래 내역이 없습니다.")
 
     with col2:
-        st.subheader(f"주변 단지 실거래 내역 ({len(nearby_df)}건)")
+        st.subheader(f"🏘️ 주변 단지 실거래 내역 ({len(nearby_df)}건)")
         if not nearby_df.empty:
             nearby_avg = int(nearby_df["price_man"].mean())
             st.metric("주변 단지 평균 거래금액 (선택 조건 기준)", format_krw_price(nearby_avg))
-            st.caption("체크박스 또는 아파트 이름을 누르면 아래에 세부 거래 내역이 표시됩니다.")
+            st.caption("체크박스나 아파트 이름을 누르면 아래에 세부 내역이 떠요.")
             nearby_display = format_trade_df(nearby_df)
             event = render_trade_table(
                 nearby_display,
@@ -451,15 +618,17 @@ if st.session_state.searched and address:
                     selected_apt_name = nearby_display.iloc[sel_idx]["아파트 이름"]
         else:
             st.metric("주변 단지 평균 거래금액 (선택 조건 기준)", "-")
-            st.caption("선택한 필터 조건에 해당하는 실거래 내역이 없습니다.")
+            st.caption("선택한 필터 조건에 해당하는 실거래 내역이 없어요.")
             st.info("조건에 맞는 주변 단지 거래 데이터가 없습니다.")
 
     # [하단 선택 단지 상세] 주변 단지 표에서 체크박스 또는 아파트 이름 클릭 시 표시
     if selected_apt_name:
         st.divider()
         sel_df = nearby_df[nearby_df["apt_name"] == selected_apt_name].copy()
-        st.subheader(f"선택 단지 세부 실거래 정보: {selected_apt_name} ({len(sel_df)}건)")
+        st.subheader(f"🔎 선택 단지 세부 실거래 정보: {selected_apt_name} ({len(sel_df)}건)")
         if not sel_df.empty:
             sel_avg = int(sel_df["price_man"].mean())
             st.metric(f"{selected_apt_name} 평균 거래금액", format_krw_price(sel_avg))
             render_trade_table(format_trade_df(sel_df), height=320)
+else:
+    st.info("👈 왼쪽 검색창에 아파트명이나 주소를 입력하고 '시세 조회'를 눌러주세요!")

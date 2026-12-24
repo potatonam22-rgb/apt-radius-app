@@ -1,5 +1,6 @@
 import math
 import os
+import re
 import sqlite3
 from urllib.parse import quote
 
@@ -27,6 +28,13 @@ def haversine_km(lat1, lon1, lat2, lon2):
     return 2 * r * math.asin(math.sqrt(a))
 
 
+def normalize_name(name: str) -> str:
+    """공백과 '아파트' 문구를 제거해 카카오-국토부 단지명 매칭률을 높임"""
+    s = re.sub(r"\s+", "", str(name or ""))
+    s = s.replace("아파트", "")
+    return s.lower()
+
+
 def geocode_address(query: str):
     headers = {"Authorization": f"KakaoAK {KAKAO_REST_KEY}"}
 
@@ -35,17 +43,65 @@ def geocode_address(query: str):
     res = requests.get(addr_url, headers=headers, params={"query": query}, timeout=5)
     docs = res.json().get("documents", [])
     if docs:
-        return float(docs[0]["y"]), float(docs[0]["x"]), docs[0].get("address_name", query)
+        name = docs[0].get("address_name", query)
+        return float(docs[0]["y"]), float(docs[0]["x"]), name, name
 
     # 2) 실패 시 아파트명·건물명 등 키워드 검색 시도
     kw_url = "https://dapi.kakao.com/v2/local/search/keyword.json"
     res = requests.get(kw_url, headers=headers, params={"query": query}, timeout=5)
     docs = res.json().get("documents", [])
     if docs:
-        label = f"{docs[0].get('place_name', query)} ({docs[0].get('address_name', '')})"
-        return float(docs[0]["y"]), float(docs[0]["x"]), label
+        short_name = docs[0].get("place_name", query)
+        label = f"{short_name} ({docs[0].get('address_name', '')})"
+        return float(docs[0]["y"]), float(docs[0]["x"]), label, short_name
 
     return None
+
+
+def format_trade_df(df: pd.DataFrame) -> pd.DataFrame:
+    """지정한 7개 컬럼 순서와 한글 이름으로 표 데이터 변환"""
+    out = df.sort_values(by="deal_date", ascending=False).reset_index(drop=True).copy()
+    out["No."] = out.index + 1
+    out["매물 및 호가 보러가기"] = out["apt_name"].apply(
+        lambda x: f"https://new.land.naver.com/search?query={quote(str(x) + ' 아파트')}"
+    )
+    return out[
+        [
+            "No.",
+            "apt_name",
+            "trade_type",
+            "area_m2",
+            "price_man",
+            "deal_date",
+            "매물 및 호가 보러가기",
+        ]
+    ].rename(
+        columns={
+            "apt_name": "아파트 이름",
+            "trade_type": "거래 구분",
+            "area_m2": "전용 면적",
+            "price_man": "실거래가",
+            "deal_date": "거래 날짜",
+        }
+    )
+
+
+def render_trade_table(display_df: pd.DataFrame, height: int = 380):
+    st.dataframe(
+        display_df,
+        hide_index=True,
+        column_config={
+            "No.": st.column_config.NumberColumn("No.", width="small"),
+            "전용 면적": st.column_config.NumberColumn("전용 면적", format="%.2f ㎡"),
+            "실거래가": st.column_config.NumberColumn("실거래가", format="%d 만원"),
+            "매물 및 호가 보러가기": st.column_config.LinkColumn(
+                "매물 및 호가 보러가기",
+                display_text="보러가기",
+            ),
+        },
+        width="stretch",
+        height=height,
+    )
 
 
 st.set_page_config(page_title="반경 5km 아파트 시세 분석", layout="wide")
@@ -70,7 +126,7 @@ if st.session_state.searched and address:
         st.error("주소를 찾지 못했습니다. 아파트명, 도로명 또는 지번 주소를 다시 확인해 주세요.")
         st.stop()
 
-    center_lat, center_lon, matched_label = coord
+    center_lat, center_lon, matched_label, target_name = coord
     st.caption(f"검색 기준 위치: {matched_label}")
 
     if not os.path.exists(DB_PATH):
@@ -90,50 +146,117 @@ if st.session_state.searched and address:
     if trade_type != "전체":
         filtered = filtered[filtered["trade_type"] == trade_type]
 
-    filtered["매물보기"] = filtered["apt_name"].apply(
-        lambda x: f"https://new.land.naver.com/search?query={quote(str(x) + ' 아파트')}"
-    )
+    # 검색 아파트 vs 주변 단지 분리
+    norm_target = normalize_name(target_name)
+    norm_query = normalize_name(address)
 
-    col1, col2 = st.columns([1.1, 1.2])
+    def is_target_row(row):
+        norm_apt = normalize_name(row["apt_name"])
+        name_match = bool(norm_apt) and (
+            (norm_target and (norm_apt in norm_target or norm_target in norm_apt))
+            or (norm_query and (norm_apt in norm_query or norm_query in norm_apt))
+        )
+        close_match = row["거리(km)"] <= 0.08  # 좌표 반경 80m 이내
+        return name_match or close_match
 
+    is_target = filtered.apply(is_target_row, axis=1) if not filtered.empty else pd.Series(dtype=bool)
+    target_df = filtered[is_target].copy() if not filtered.empty else pd.DataFrame(columns=filtered.columns)
+    nearby_df = filtered[~is_target].copy() if not filtered.empty else pd.DataFrame(columns=filtered.columns)
+
+    col1, col2 = st.columns([1.05, 1.25])
+
+    # [왼쪽] 위성지도 + 지도 바로 아래 검색 아파트 실거래 표
     with col1:
-        st.subheader(f"반경 {radius_km}km 지도 ({len(filtered)}건)")
-        m = folium.Map(location=[center_lat, center_lon], zoom_start=13)
+        st.subheader(f"반경 {radius_km}km 지도 (총 {len(filtered)}건)")
+
+        m = folium.Map(location=[center_lat, center_lon], zoom_start=13, tiles=None)
+        folium.TileLayer(
+            tiles="https://mt1.google.com/vt/lyrs=y&x={x}&y={y}&z={z}",
+            attr="Google Satellite Hybrid",
+            name="위성지도",
+            overlay=False,
+            control=True,
+        ).add_to(m)
+        folium.TileLayer(
+            tiles="OpenStreetMap",
+            name="일반지도",
+            overlay=False,
+            control=True,
+        ).add_to(m)
+
+        # 검색 반경 원
         folium.Circle(
             location=[center_lat, center_lon],
             radius=radius_km * 1000,
-            color="#1E3A5F",
+            color="#FFD700",
+            weight=2,
             fill=True,
-            fill_opacity=0.08,
-        ).add_to(m)
-        folium.Marker(
-            [center_lat, center_lon],
-            tooltip=matched_label,
-            icon=folium.Icon(color="red"),
+            fill_color="#FFD700",
+            fill_opacity=0.06,
         ).add_to(m)
 
-        for _, row in filtered.head(200).iterrows():
-            popup = f"{row['apt_name']} | {row['trade_type']} | {row['price_man']:,}만원 | {row['area_m2']}㎡"
+        # 주변 단지 마커
+        for _, row in nearby_df.head(200).iterrows():
+            popup = f"{row['apt_name']} | {row['trade_type']} | {row['price_man']:,}만원 | {row['area_m2']}㎡ | {row['거리(km)']}km"
             folium.CircleMarker(
                 [row["lat"], row["lon"]],
                 radius=5,
                 popup=popup,
-                color="#1E3A5F",
+                color="#FFFFFF",
+                weight=1,
                 fill=True,
+                fill_color="#00E5FF",
+                fill_opacity=0.85,
             ).add_to(m)
 
-        st_folium(m, width=650, height=500, returned_objects=[])
+        # 검색 대상 물건 전용 표시 (강조 원 + 빨간 별 마커 + 상시 라벨)
+        folium.Circle(
+            location=[center_lat, center_lon],
+            radius=120,
+            color="#FF3B30",
+            weight=2,
+            fill=True,
+            fill_color="#FF3B30",
+            fill_opacity=0.25,
+        ).add_to(m)
+        folium.Marker(
+            [center_lat, center_lon],
+            tooltip=f"[검색 대상] {matched_label}",
+            icon=folium.Icon(color="red", icon="star", prefix="fa"),
+        ).add_to(m)
+        folium.Marker(
+            [center_lat, center_lon],
+            icon=folium.DivIcon(
+                icon_size=(220, 30),
+                icon_anchor=(-18, 22),
+                html=(
+                    '<div style="background:#FF3B30;color:#FFFFFF;font-size:12px;'
+                    'font-weight:700;padding:3px 8px;border-radius:4px;'
+                    'border:1px solid #FFFFFF;white-space:nowrap;'
+                    'box-shadow:0 2px 6px rgba(0,0,0,0.45);display:inline-block;">'
+                    f'★ {target_name}</div>'
+                ),
+            ),
+        ).add_to(m)
 
-    with col2:
-        st.subheader("거래 내역 및 시세 요약")
-        if not filtered.empty:
-            avg_price = int(filtered["price_man"].mean())
-            st.metric("평균 거래금액 (선택 조건 기준)", f"{avg_price:,}만원")
-            st.dataframe(
-                filtered[["apt_name", "trade_type", "area_m2", "price_man", "deal_date", "거리(km)", "매물보기"]],
-                column_config={"매물보기": st.column_config.LinkColumn("매물/호가")},
-                width="stretch",
-                height=420,
-            )
+        folium.LayerControl(position="topright").add_to(m)
+        st_folium(m, width=650, height=450, returned_objects=[])
+
+        # 지도 바로 아래: 검색 아파트 실거래 정보
+        st.subheader(f"★ 검색 아파트 실거래 정보 ({len(target_df)}건)")
+        if not target_df.empty:
+            target_avg = int(target_df["price_man"].mean())
+            st.metric(f"{target_name} 평균 거래금액", f"{target_avg:,}만원")
+            render_trade_table(format_trade_df(target_df), height=280)
         else:
-            st.info("조건에 맞는 거래 데이터가 없습니다.")
+            st.info("최근 수집된 기간 내 해당 아파트의 일치하는 실거래 내역이 없습니다.")
+
+    # [오른쪽] 주변 단지 실거래 내역
+    with col2:
+        st.subheader(f"주변 단지 실거래 내역 ({len(nearby_df)}건)")
+        if not nearby_df.empty:
+            nearby_avg = int(nearby_df["price_man"].mean())
+            st.metric("주변 단지 평균 거래금액 (선택 조건 기준)", f"{nearby_avg:,}만원")
+            render_trade_table(format_trade_df(nearby_df), height=770)
+        else:
+            st.info("조건에 맞는 주변 단지 거래 데이터가 없습니다.")

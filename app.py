@@ -33,7 +33,6 @@ AREA_GROUPS = [
     "100㎡ 이상",
 ]
 
-# 네이버 부동산 스타일 가격 단계 (-1 = 최대/상한 없음)
 SALE_STEPS = [
     0, 5000, 10000, 15000, 20000, 25000, 30000, 35000, 40000, 45000,
     50000, 55000, 60000, 70000, 80000, 90000, 100000, 120000, 150000,
@@ -44,6 +43,11 @@ DEPOSIT_STEPS = [
     30000, 35000, 40000, 50000, 60000, 70000, 80000, 100000, 120000,
     150000, 200000, -1,
 ]
+
+RENTAL_KEYWORDS = (
+    "임대", "행복주택", "국민임대", "영구임대", "공공임대",
+    "뉴스테이", "장기전세", "lh", "주택공사", "도시공사", "sh공사",
+)
 
 INFRA_COLORS = {
     "subway": "#1D4ED8",
@@ -148,7 +152,6 @@ def format_price_step(val: int) -> str:
 
 
 def normalize_range(rng, steps: list) -> tuple:
-    """단일 정수·None 등 예상치 못한 타입이 들어와도 안전한 (최소, 최대) 튜플로 보정"""
     default_rng = (steps[0], steps[-1])
     if isinstance(rng, (tuple, list)) and len(rng) == 2:
         lo, hi = rng
@@ -198,7 +201,7 @@ def visual_len(text: str) -> int:
 def calc_col_width(
     values,
     header: str,
-    px_per_unit: float = 6.3,
+    px_per_unit: float = 6.2,
     padding: int = 12,
     min_w: int = 42,
     max_w: int = 185,
@@ -212,27 +215,108 @@ def calc_col_width(
 
 
 @st.cache_data(ttl=300, show_spinner=False)
-def get_db_overview():
+def get_db_overview_v2():
+    """매매·전세·월세 3종이 모두 풍부한 일반 단지를 우선 추출해 1초 체험 버튼에 제공"""
     if not os.path.exists(DB_PATH):
         return None
     try:
         conn = sqlite3.connect(DB_PATH)
-        cur = conn.cursor()
-        cur.execute("SELECT COUNT(*), COUNT(DISTINCT apt_name), MIN(deal_date), MAX(deal_date) FROM trades")
-        total_cnt, apt_cnt, min_dt, max_dt = cur.fetchone()
-        cur.execute(
-            "SELECT apt_name, COUNT(*) AS cnt FROM trades "
-            "WHERE apt_name IS NOT NULL AND TRIM(apt_name) != '' "
-            "GROUP BY apt_name ORDER BY cnt DESC LIMIT 3"
+        raw = pd.read_sql_query(
+            "SELECT apt_name, trade_type, price_man, deal_date, lat, lon FROM trades",
+            conn,
         )
-        top_apts = cur.fetchall()
         conn.close()
+        if raw.empty:
+            return None
+
+        raw["apt_name"] = raw["apt_name"].fillna("").astype(str).str.strip()
+        raw["trade_type"] = raw["trade_type"].fillna("").astype(str).str.strip()
+        raw["price_man"] = pd.to_numeric(raw["price_man"], errors="coerce")
+        raw["lat"] = pd.to_numeric(raw["lat"], errors="coerce")
+        raw["lon"] = pd.to_numeric(raw["lon"], errors="coerce")
+
+        valid_dates = raw["deal_date"].dropna().astype(str)
+        valid_dates = valid_dates[valid_dates.str.strip() != ""]
+        min_dt = str(valid_dates.min()) if not valid_dates.empty else "-"
+        max_dt = str(valid_dates.max()) if not valid_dates.empty else "-"
+
+        named = raw[raw["apt_name"] != ""]
+        total_cnt = len(raw)
+        apt_cnt = int(named["apt_name"].nunique())
+
+        cand = named[
+            (named["price_man"] > 0) & named["lat"].notna() & named["lon"].notna()
+        ].copy()
+
+        top_apts = []
+        if not cand.empty:
+            grp = cand.groupby("apt_name", as_index=False).agg(
+                total_cnt=("price_man", "count"),
+                sale_cnt=("trade_type", lambda s: int((s == "매매").sum())),
+                jeonse_cnt=("trade_type", lambda s: int((s == "전세").sum())),
+                wolse_cnt=("trade_type", lambda s: int((s == "월세").sum())),
+            )
+            ranked = []
+            for _, r in grp.iterrows():
+                nm = str(r["apt_name"])
+                nm_low = nm.lower()
+                s = int(r["sale_cnt"])
+                j = int(r["jeonse_cnt"])
+                w = int(r["wolse_cnt"])
+                tot = int(r["total_cnt"])
+                is_rental = any(k in nm_low for k in RENTAL_KEYWORDS)
+                has_all_3 = s >= 1 and j >= 1 and w >= 1
+                rich_all_3 = s >= 3 and j >= 3 and w >= 3
+
+                if not is_rental and rich_all_3:
+                    tier = 0
+                elif not is_rental and has_all_3:
+                    tier = 1
+                elif rich_all_3:
+                    tier = 2
+                elif has_all_3:
+                    tier = 3
+                elif not is_rental and s >= 1 and j >= 1:
+                    tier = 4
+                elif s >= 1 and j >= 1:
+                    tier = 5
+                else:
+                    tier = 6
+
+                if has_all_3:
+                    balance_score = (s * j * w) ** (1.0 / 3.0)
+                    min_type_cnt = min(s, j, w)
+                else:
+                    balance_score = float(min(s, j))
+                    min_type_cnt = min(s, j)
+
+                ranked.append(
+                    (
+                        tier,
+                        -round(balance_score, 4),
+                        -min_type_cnt,
+                        -tot,
+                        {
+                            "name": nm,
+                            "total": tot,
+                            "sale": s,
+                            "jeonse": j,
+                            "wolse": w,
+                            "has_all_3": has_all_3,
+                        },
+                    )
+                )
+            ranked.sort(key=lambda x: x[:4])
+            top_apts = [x[4] for x in ranked[:3]]
+
+        all_have_3 = bool(top_apts) and all(x["has_all_3"] for x in top_apts)
         return {
-            "total_cnt": int(total_cnt or 0),
-            "apt_cnt": int(apt_cnt or 0),
-            "min_dt": str(min_dt or "-"),
-            "max_dt": str(max_dt or "-"),
+            "total_cnt": total_cnt,
+            "apt_cnt": apt_cnt,
+            "min_dt": min_dt,
+            "max_dt": max_dt,
             "top_apts": top_apts,
+            "all_have_3": all_have_3,
         }
     except Exception:
         return None
@@ -935,7 +1019,7 @@ def build_interactive_infra_html(
                 '<div style="position:relative;width:0;height:0;pointer-events:none;">'
                 '<div style="position:absolute;left:0;bottom:42px;transform:translateX(-50%);'
                 'background:#FEE500;color:#3C1E1E;font-size:12px;font-weight:700;'
-                'padding:4px 10px;border-radius:12px;border:2px solid #3C1E1E;'
+                'padding:4px 10px;border-radius:12px;border:2.5px solid #E11D48;'
                 'white-space:nowrap;box-shadow:0 3px 8px rgba(0,0,0,0.28);'
                 'font-family:Noto Sans KR,sans-serif;pointer-events:none;">'
                 f"★ {safe_target}</div></div>"
@@ -1040,8 +1124,8 @@ def build_interactive_infra_html(
     .infra-map-summary { font-size: 0.84rem; color: #3C1E1E; margin-bottom: 8px; line-height: 1.4; }
     .infra-pill-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
     .infra-anchor-chip {
-        display: inline-flex; align-items: center; gap: 4px; background: #FFFBE0; border: 1px dashed #B59B00;
-        border-radius: 999px; padding: 4px 9px; font-size: 0.74rem; font-weight: 700; color: #3C1E1E;
+        display: inline-flex; align-items: center; gap: 4px; background: #FFE4E6; border: 1.5px solid #E11D48;
+        border-radius: 999px; padding: 4px 9px; font-size: 0.74rem; font-weight: 700; color: #9F1239;
     }
     .infra-pill {
         display: inline-flex; align-items: center; gap: 5px; background: #FFFFFF; border: 1.5px solid #D8E2EC;
@@ -1344,19 +1428,20 @@ def build_rule_badges(insights: dict, infra: dict):
     return pos_items, caution_items
 
 
-def format_trade_df(df: pd.DataFrame) -> pd.DataFrame:
+def format_trade_df(df: pd.DataFrame, name_prefix: str = "") -> pd.DataFrame:
     out = df.sort_values(by="deal_date", ascending=False).reset_index(drop=True).copy()
     out["No."] = out.index + 1
+    out["아파트명_표기"] = out["apt_name"].apply(lambda x: f"{name_prefix}{x}")
     out["전용면적_표기"] = out["area_m2"].apply(format_area_with_pyeong)
     out["실거래가_표기"] = out["price_man"].apply(format_krw_price)
     out["매물 및 호가 보러가기"] = out["apt_name"].apply(
         lambda x: f"https://new.land.naver.com/search?query={quote(str(x) + ' 아파트')}"
     )
     return out[
-        ["No.", "apt_name", "trade_type", "전용면적_표기", "실거래가_표기", "deal_date", "매물 및 호가 보러가기"]
+        ["No.", "아파트명_표기", "trade_type", "전용면적_표기", "실거래가_표기", "deal_date", "매물 및 호가 보러가기"]
     ].rename(
         columns={
-            "apt_name": "아파트 이름",
+            "아파트명_표기": "아파트 이름",
             "trade_type": "거래 구분",
             "전용면적_표기": "전용면적 (평)",
             "실거래가_표기": "실거래가",
@@ -1365,14 +1450,68 @@ def format_trade_df(df: pd.DataFrame) -> pd.DataFrame:
     )
 
 
-def render_trade_table(display_df: pd.DataFrame, height: int = 420, selectable: bool = False, key: str = None):
-    w_no = calc_col_width(display_df["No."], "No.", px_per_unit=6.2, padding=12, min_w=42, max_w=58)
-    w_apt = calc_col_width(display_df["아파트 이름"], "아파트 이름", px_per_unit=6.3, padding=14, min_w=90, max_w=175)
-    w_type = calc_col_width(display_df["거래 구분"], "거래 구분", px_per_unit=6.3, padding=12, min_w=64, max_w=82)
-    w_area = calc_col_width(display_df["전용면적 (평)"], "전용면적 (평)", px_per_unit=6.8, padding=14, min_w=124, max_w=156)
-    w_price = calc_col_width(display_df["실거래가"], "실거래가", px_per_unit=6.4, padding=14, min_w=82, max_w=118)
-    w_date = calc_col_width(display_df["거래 날짜"], "거래 날짜", px_per_unit=6.3, padding=12, min_w=84, max_w=100)
-    w_link = calc_col_width(["보러가기"], "매물 및 호가 보러가기", px_per_unit=6.2, padding=12, min_w=86, max_w=138)
+def style_trade_df(display_df: pd.DataFrame, role: str = "nearby"):
+    """검색 아파트(레드·노랑) / 주변 단지(보라·화이트) / 선택 단지(틸) 표 내부 색상 구분"""
+    if display_df.empty:
+        return display_df
+    try:
+        def _apply_table(df_in):
+            mat = []
+            for i in range(len(df_in)):
+                row_css = []
+                if role == "target":
+                    bg = "#FFF3C4" if i % 2 == 0 else "#FFE8A3"
+                    for col in df_in.columns:
+                        if col == "실거래가":
+                            row_css.append("background-color: #FFE4E6; color: #BE123C;")
+                        elif col == "아파트 이름":
+                            row_css.append(f"background-color: {bg}; color: #9F1239;")
+                        elif col == "매물 및 호가 보러가기":
+                            row_css.append(f"background-color: {bg};")
+                        else:
+                            row_css.append(f"background-color: {bg}; color: #3C1E1E;")
+                elif role == "selected":
+                    bg = "#CCFBF1" if i % 2 == 0 else "#E6FFFA"
+                    for col in df_in.columns:
+                        if col == "실거래가":
+                            row_css.append("background-color: #99F6E4; color: #0F766E;")
+                        elif col == "매물 및 호가 보러가기":
+                            row_css.append(f"background-color: {bg};")
+                        else:
+                            row_css.append(f"background-color: {bg}; color: #134E4A;")
+                else:
+                    bg = "#FFFFFF" if i % 2 == 0 else "#F5F3FF"
+                    for col in df_in.columns:
+                        if col == "실거래가":
+                            row_css.append(f"background-color: {bg}; color: #6D28D9;")
+                        elif col == "매물 및 호가 보러가기":
+                            row_css.append(f"background-color: {bg};")
+                        else:
+                            row_css.append(f"background-color: {bg}; color: #475569;")
+                mat.append(row_css)
+            return pd.DataFrame(mat, index=df_in.index, columns=df_in.columns)
+
+        return display_df.style.apply(_apply_table, axis=None)
+    except Exception:
+        return display_df
+
+
+def render_trade_table(
+    display_df: pd.DataFrame,
+    height: int = 420,
+    selectable: bool = False,
+    key: str = None,
+    role: str = "nearby",
+):
+    w_no = calc_col_width(display_df["No."], "No.", px_per_unit=6.0, padding=10, min_w=40, max_w=56)
+    w_apt = calc_col_width(display_df["아파트 이름"], "아파트 이름", px_per_unit=6.2, padding=12, min_w=90, max_w=180)
+    w_type = calc_col_width(display_df["거래 구분"], "거래 구분", px_per_unit=6.1, padding=10, min_w=62, max_w=80)
+    w_area = calc_col_width(display_df["전용면적 (평)"], "전용면적 (평)", px_per_unit=6.6, padding=12, min_w=120, max_w=154)
+    w_price = calc_col_width(display_df["실거래가"], "실거래가", px_per_unit=6.3, padding=12, min_w=82, max_w=118)
+    w_date = calc_col_width(display_df["거래 날짜"], "거래 날짜", px_per_unit=6.1, padding=10, min_w=82, max_w=98)
+    w_link = calc_col_width(["보러가기"], "매물 및 호가 보러가기", px_per_unit=6.0, padding=10, min_w=84, max_w=132)
+
+    styled_or_raw = style_trade_df(display_df, role=role)
 
     kwargs = dict(
         hide_index=True,
@@ -1392,7 +1531,7 @@ def render_trade_table(display_df: pd.DataFrame, height: int = 420, selectable: 
         kwargs["on_select"] = "rerun"
         kwargs["selection_mode"] = ["single-row", "single-cell"]
         kwargs["key"] = key
-    return st.dataframe(display_df, **kwargs)
+    return st.dataframe(styled_or_raw, **kwargs)
 
 
 st.set_page_config(
@@ -1471,8 +1610,132 @@ st.markdown(
     .kakao-caption-bubble {
         display: inline-block; background: #FFFFFF; color: #3C1E1E; font-size: 0.88rem;
         padding: 7px 15px; border-radius: 16px 16px 16px 4px;
-        box-shadow: 0 2px 8px rgba(60, 30, 30, 0.07); margin-bottom: 0.75rem;
+        box-shadow: 0 2px 8px rgba(60, 30, 30, 0.07); margin-bottom: 0.7rem;
     }
+
+    /* 역할별 3색 구분 안내 바 */
+    .role-legend-bar {
+        display: flex; flex-wrap: wrap; align-items: center; gap: 7px;
+        margin: 2px 0 8px 0;
+    }
+    .role-chip-target {
+        display: inline-flex; align-items: center; gap: 5px;
+        background: #FFE4E6; color: #9F1239; border: 1.5px solid #E11D48;
+        border-radius: 999px; padding: 3px 11px; font-size: 0.78rem; font-weight: 700;
+    }
+    .role-chip-nearby {
+        display: inline-flex; align-items: center; gap: 5px;
+        background: #EDE9FE; color: #5B21B6; border: 1.5px solid #8B5CF6;
+        border-radius: 999px; padding: 3px 11px; font-size: 0.78rem; font-weight: 700;
+    }
+    .role-chip-selected {
+        display: inline-flex; align-items: center; gap: 5px;
+        background: #CCFBF1; color: #0F766E; border: 1.5px solid #0D9488;
+        border-radius: 999px; padding: 3px 11px; font-size: 0.78rem; font-weight: 700;
+    }
+
+    /* ★ 검색 아파트 전용 패널 (레드·골드 강력 강조) */
+    div.st-key-panel_target {
+        background: linear-gradient(180deg, #FFF7ED 0%, #FFFBEB 100%) !important;
+        border: 3px solid #E11D48 !important;
+        border-radius: 20px !important;
+        padding: 12px 11px 10px 11px !important;
+        box-shadow: 0 8px 22px rgba(225, 29, 72, 0.16) !important;
+    }
+    div.st-key-panel_target div[data-testid="stMetric"] {
+        background: #FFFFFF !important;
+        border: 2px solid #FB7185 !important;
+        border-left: 7px solid #E11D48 !important;
+        box-shadow: 0 4px 12px rgba(225, 29, 72, 0.12) !important;
+    }
+    div.st-key-panel_target div[data-testid="stMetricValue"] { color: #BE123C !important; }
+    div.st-key-panel_target div[data-testid="stDataFrame"] { border: 2.5px solid #E11D48 !important; }
+
+    /* 🏘️ 주변 비교 단지 패널 (보라·슬레이트 차분한 톤) */
+    div.st-key-panel_nearby {
+        background: linear-gradient(180deg, #F8F7FC 0%, #F3F0FF 100%) !important;
+        border: 2px solid #C4B5FD !important;
+        border-radius: 20px !important;
+        padding: 12px 11px 10px 11px !important;
+        box-shadow: 0 5px 14px rgba(109, 40, 217, 0.08) !important;
+    }
+    div.st-key-panel_nearby div[data-testid="stMetric"] {
+        background: #FFFFFF !important;
+        border: 1.5px solid #DDD6FE !important;
+        border-left: 6px solid #7C3AED !important;
+        box-shadow: 0 3px 10px rgba(109, 40, 217, 0.07) !important;
+    }
+    div.st-key-panel_nearby div[data-testid="stMetricValue"] { color: #5B21B6 !important; }
+    div.st-key-panel_nearby div[data-testid="stDataFrame"] { border: 2px solid #A78BFA !important; }
+
+    /* 🔎 선택 비교 단지 패널 (청록·틸 강조) */
+    div.st-key-panel_selected {
+        background: linear-gradient(180deg, #F0FDFA 0%, #ECFDF5 100%) !important;
+        border: 2.5px solid #0D9488 !important;
+        border-radius: 20px !important;
+        padding: 12px 11px 10px 11px !important;
+        box-shadow: 0 6px 16px rgba(13, 148, 136, 0.12) !important;
+    }
+    div.st-key-panel_selected div[data-testid="stMetric"] {
+        background: #FFFFFF !important;
+        border: 2px solid #5EEAD4 !important;
+        border-left: 7px solid #0D9488 !important;
+    }
+    div.st-key-panel_selected div[data-testid="stMetricValue"] { color: #0F766E !important; }
+    div.st-key-panel_selected div[data-testid="stDataFrame"] { border: 2px solid #0D9488 !important; }
+
+    /* 패널 상단 컬러 헤더 리본 */
+    .panel-hdr-target {
+        display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+        background: #E11D48; color: #FFFFFF;
+        padding: 9px 13px; border-radius: 13px; margin-bottom: 6px;
+        box-shadow: 0 3px 10px rgba(225, 29, 72, 0.25);
+    }
+    .panel-pill-target {
+        background: #FEE500; color: #3C1E1E;
+        font-size: 0.72rem; font-weight: 800; padding: 2px 8px; border-radius: 999px;
+    }
+    .panel-hdr-nearby {
+        display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+        background: #EDE9FE; color: #4C1D95; border: 1px solid #C4B5FD;
+        padding: 9px 13px; border-radius: 13px; margin-bottom: 6px;
+    }
+    .panel-pill-nearby {
+        background: #7C3AED; color: #FFFFFF;
+        font-size: 0.72rem; font-weight: 800; padding: 2px 8px; border-radius: 999px;
+    }
+    .panel-hdr-selected {
+        display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+        background: #0D9488; color: #FFFFFF;
+        padding: 9px 13px; border-radius: 13px; margin-bottom: 6px;
+    }
+    .panel-pill-selected {
+        background: #CCFBF1; color: #115E59;
+        font-size: 0.72rem; font-weight: 800; padding: 2px 8px; border-radius: 999px;
+    }
+    .panel-hdr-title {
+        font-family: 'Jua', 'Noto Sans KR', sans-serif;
+        font-size: 1.08rem; letter-spacing: 0.2px;
+    }
+
+    /* 하단 내 검색 단지 핵심 분석 헤더 뱃지 */
+    .target-section-badge {
+        display: inline-block; background: #E11D48; color: #FFFFFF;
+        font-size: 0.74rem; font-weight: 800; padding: 3px 10px; border-radius: 999px;
+        margin-bottom: 2px;
+    }
+
+    /* 1초 체험 버튼 아래 매매·전세·월세 건수 미니 배지 */
+    .lp-quick-meta {
+        display: flex; flex-wrap: wrap; justify-content: center; gap: 5px;
+        margin: -6px 0 8px 0;
+    }
+    .qm-sale, .qm-jeonse, .qm-wolse {
+        font-size: 0.72rem; font-weight: 700; padding: 2px 8px; border-radius: 999px;
+    }
+    .qm-sale { background: #FFE4E6; color: #BE123C; border: 1px solid #FDA4AF; }
+    .qm-jeonse { background: #FEF9C3; color: #854D0E; border: 1px solid #FDE047; }
+    .qm-wolse { background: #EDE9FE; color: #5B21B6; border: 1px solid #C4B5FD; }
 
     /* 단지명 미입력 시 친절한 다음 단계 안내 배너 */
     .lp-guide-banner {
@@ -1480,10 +1743,7 @@ st.markdown(
         padding: 18px 22px; margin: 4px 0 14px 0;
         box-shadow: 0 6px 18px rgba(60, 30, 30, 0.12);
     }
-    .lp-guide-title {
-        font-family: 'Jua', 'Noto Sans KR', sans-serif; font-size: 1.28rem;
-        color: #3C1E1E; margin-bottom: 6px;
-    }
+    .lp-guide-title { font-family: 'Jua', 'Noto Sans KR', sans-serif; font-size: 1.28rem; color: #3C1E1E; margin-bottom: 6px; }
     .lp-guide-badges { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 10px 0; }
     .lp-guide-badge {
         display: inline-block; background: #3C1E1E; color: #FEE500;
@@ -1495,11 +1755,8 @@ st.markdown(
         background: #FFFFFF; border: 1.5px solid #EAB308; border-radius: 14px;
         padding: 10px 13px; font-size: 0.87rem; color: #3C1E1E; line-height: 1.45;
     }
-    @media (max-width: 768px) {
-        .lp-guide-steps { grid-template-columns: 1fr; }
-    }
+    @media (max-width: 768px) { .lp-guide-steps { grid-template-columns: 1fr; } }
 
-    /* 초기 화면 후킹 랜딩 UI */
     .lp-hero {
         background: linear-gradient(135deg, #FFFFFF 0%, #FFFBE0 100%);
         border: 2.5px solid #FEE500; border-radius: 24px; padding: 24px 26px;
@@ -1510,17 +1767,12 @@ st.markdown(
         font-size: 0.78rem; font-weight: 700; padding: 4px 12px;
         border-radius: 999px; margin-bottom: 10px;
     }
-    .lp-hero-title {
-        font-family: 'Jua', 'Noto Sans KR', sans-serif;
-        font-size: clamp(1.45rem, 2.5vw, 2.15rem); color: #3C1E1E;
-        line-height: 1.28; margin-bottom: 8px;
-    }
+    .lp-hero-title { font-family: 'Jua', 'Noto Sans KR', sans-serif; font-size: clamp(1.45rem, 2.5vw, 2.15rem); color: #3C1E1E; line-height: 1.28; margin-bottom: 8px; }
     .lp-hero-hl { background: linear-gradient(180deg, transparent 58%, #FEE500 58%); padding: 0 3px; }
     .lp-hero-sub { font-size: 0.96rem; color: #523939; line-height: 1.55; margin-bottom: 12px; }
     .lp-cta-hint {
         display: inline-block; background: #FFF6BF; border: 1.5px solid #EAB308;
-        color: #3C1E1E; font-weight: 700; font-size: 0.86rem;
-        padding: 7px 14px; border-radius: 999px;
+        color: #3C1E1E; font-weight: 700; font-size: 0.86rem; padding: 7px 14px; border-radius: 999px;
     }
     .lp-stats-strip {
         display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
@@ -1532,41 +1784,23 @@ st.markdown(
         background: rgba(254, 229, 0, 0.16); border: 1px solid rgba(254, 229, 0, 0.45);
         color: #FFFDF0; padding: 3px 10px; border-radius: 999px; font-size: 0.82rem;
     }
-    .lp-section-title {
-        font-family: 'Jua', 'Noto Sans KR', sans-serif; font-size: 1.25rem;
-        color: #3C1E1E; margin: 14px 0 9px 0;
-    }
+    .lp-section-title { font-family: 'Jua', 'Noto Sans KR', sans-serif; font-size: 1.25rem; color: #3C1E1E; margin: 14px 0 9px 0; }
     .lp-step-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px; }
-    .lp-step-card {
-        background: #FFFFFF; border: 2px solid #E5EEF6; border-radius: 18px;
-        padding: 16px 18px; box-shadow: 0 4px 12px rgba(60, 30, 30, 0.06);
-    }
-    .lp-step-num {
-        display: inline-block; background: #FEE500; color: #3C1E1E;
-        font-family: 'Jua', 'Noto Sans KR', sans-serif; font-size: 0.8rem;
-        padding: 3px 10px; border-radius: 999px; margin-bottom: 8px;
-    }
+    .lp-step-card { background: #FFFFFF; border: 2px solid #E5EEF6; border-radius: 18px; padding: 16px 18px; box-shadow: 0 4px 12px rgba(60, 30, 30, 0.06); }
+    .lp-step-num { display: inline-block; background: #FEE500; color: #3C1E1E; font-family: 'Jua', 'Noto Sans KR', sans-serif; font-size: 0.8rem; padding: 3px 10px; border-radius: 999px; margin-bottom: 8px; }
     .lp-step-title { font-family: 'Jua', 'Noto Sans KR', sans-serif; font-size: 1.08rem; color: #3C1E1E; margin-bottom: 5px; }
     .lp-step-desc { font-size: 0.87rem; color: #5C4444; line-height: 1.5; }
     .lp-benefit-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px; }
-    .lp-benefit-card {
-        background: #FFFFFF; border-left: 6px solid #FEE500; border-radius: 18px;
-        padding: 16px 18px; box-shadow: 0 4px 14px rgba(60, 30, 30, 0.07);
-    }
+    .lp-benefit-card { background: #FFFFFF; border-left: 6px solid #FEE500; border-radius: 18px; padding: 16px 18px; box-shadow: 0 4px 14px rgba(60, 30, 30, 0.07); }
     .lp-benefit-card.is-blue { border-left-color: #1D4ED8; }
     .lp-benefit-card.is-green { border-left-color: #03C75A; }
     .lp-benefit-card.is-purple { border-left-color: #9333EA; }
     .lp-benefit-title { font-family: 'Jua', 'Noto Sans KR', sans-serif; font-size: 1.08rem; color: #3C1E1E; margin-bottom: 5px; }
     .lp-benefit-desc { font-size: 0.88rem; color: #523939; line-height: 1.52; }
-    .lp-target-box {
-        background: #FFF6BF; border: 2px dashed #EAB308; border-radius: 18px;
-        padding: 14px 18px; margin: 6px 0 12px 0;
-    }
+    .lp-target-box { background: #FFF6BF; border: 2px dashed #EAB308; border-radius: 18px; padding: 14px 18px; margin: 6px 0 12px 0; }
     .lp-target-tags { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 8px; }
-    .lp-target-tag {
-        background: #FFFFFF; color: #3C1E1E; border: 1.5px solid #3C1E1E;
-        border-radius: 999px; padding: 5px 12px; font-size: 0.82rem; font-weight: 700;
-    }
+    .lp-target-tag { background: #FFFFFF; color: #3C1E1E; border: 1.5px solid #3C1E1E; border-radius: 999px; padding: 5px 12px; font-size: 0.82rem; font-weight: 700; }
+
     div[data-testid="stMain"] button[kind="secondary"],
     div[data-testid="stMain"] button[data-testid="stBaseButton-secondary"] {
         background: #FFFFFF !important; border: 2px solid #3C1E1E !important;
@@ -1581,9 +1815,7 @@ st.markdown(
     div[data-testid="stMain"] button[data-testid="stBaseButton-secondary"] p {
         color: #3C1E1E !important; font-weight: 700 !important; font-size: 0.88rem !important;
     }
-    @media (max-width: 768px) {
-        .lp-step-grid, .lp-benefit-grid { grid-template-columns: 1fr; }
-    }
+    @media (max-width: 768px) { .lp-step-grid, .lp-benefit-grid { grid-template-columns: 1fr; } }
 
     div[data-testid="stMetric"] {
         background: #FFFFFF !important; border: 2px solid #FFF099 !important; border-radius: 18px !important;
@@ -1656,7 +1888,7 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-# 이전 세션에 잘못 저장된 단일 정수 키 정리
+# 이전 세션의 잘못된 단일 정수 슬라이더 키 정리
 st.session_state.pop("filter_sale_range", None)
 st.session_state.pop("filter_dep_range", None)
 
@@ -1702,7 +1934,6 @@ with st.sidebar:
 
     ver = st.session_state["price_reset_ver"]
 
-    # 매매가 구간 슬라이더 (value를 2-튜플로 명시하여 단일 정수 변형 차단)
     sale_header_slot = st.empty()
     sale_raw = st.select_slider(
         "매매가 범위",
@@ -1723,7 +1954,6 @@ with st.sidebar:
         unsafe_allow_html=True,
     )
 
-    # 보증금 구간 슬라이더 (전·월세)
     dep_header_slot = st.empty()
     dep_raw = st.select_slider(
         "보증금 범위",
@@ -1833,6 +2063,14 @@ if st.session_state.searched and address and address.strip():
         )
 
     st.subheader(f"🗺️ 반경 {radius_km:g}km 지도 (총 {len(filtered)}건 · 주변 {len(nearby_map_df)}개 단지)")
+    st.markdown(
+        '<div class="role-legend-bar">'
+        '<span class="role-chip-target">★ 빨강·노랑 = 내 검색 아파트 (핵심)</span>'
+        '<span class="role-chip-nearby">● 보라색 = 주변 비교 단지</span>'
+        '<span class="role-chip-selected">● 청록색 = 표에서 클릭한 선택 단지</span>'
+        '</div>',
+        unsafe_allow_html=True,
+    )
 
     zoom_level = 14 if radius_km <= 2.5 else 13
     m = folium.Map(location=[center_lat, center_lon], zoom_start=zoom_level, tiles=None, scrollWheelZoom=False)
@@ -1846,50 +2084,58 @@ if st.session_state.searched and address and address.strip():
 
     folium.Circle(
         location=[center_lat, center_lon], radius=radius_km * 1000,
-        color="#0066FF", weight=4, fill=True, fill_color="#0066FF", fill_opacity=0.06,
+        color="#0066FF", weight=4, fill=True, fill_color="#0066FF", fill_opacity=0.05,
     ).add_to(m)
 
     for _, row in nearby_map_df.iterrows():
         avg_str = format_krw_price(row["avg_price"])
         popup_html = (
             '<div style="font-family:Noto Sans KR,sans-serif;min-width:170px;line-height:1.45;">'
-            f'<div style="font-weight:700;color:#3C1E1E;font-size:13px;">{html.escape(str(row["apt_name"]))}</div>'
+            '<span style="display:inline-block;background:#7C3AED;color:#fff;font-size:10px;font-weight:700;padding:1px 6px;border-radius:999px;margin-bottom:3px;">주변 비교</span>'
+            f'<div style="font-weight:700;color:#4C1D95;font-size:13px;">{html.escape(str(row["apt_name"]))}</div>'
             f'<div style="font-size:12px;">거래 <b>{int(row["cnt"])}건</b> · 평균 <b>{html.escape(avg_str)}</b></div>'
             f'<div style="font-size:11px;color:#6B7280;">최근 {html.escape(str(row["latest_date"]))} · 거리 {row["dist_km"]}km</div>'
             '</div>'
         )
         folium.CircleMarker(
             [row["lat"], row["lon"]],
-            radius=5.5 if row["cnt"] < 5 else 7,
-            tooltip=f"{row['apt_name']} ({int(row['cnt'])}건 · 평균 {avg_str})",
+            radius=5 if row["cnt"] < 5 else 6.5,
+            tooltip=f"[주변] {row['apt_name']} ({int(row['cnt'])}건 · 평균 {avg_str})",
             popup=folium.Popup(popup_html, max_width=240),
             color="#FFFFFF",
             weight=1.2,
             fill=True,
-            fill_color="#9333EA",
-            fill_opacity=0.9,
+            fill_color="#8B5CF6",
+            fill_opacity=0.72,
         ).add_to(m)
 
+    # 검색 아파트: 이중 강조 원 + 최상단 레드 별 + 노랑·레드 배지
     folium.Circle(
-        location=[center_lat, center_lon], radius=120,
-        color="#FF3B30", weight=2, fill=True, fill_color="#FF3B30", fill_opacity=0.25,
+        location=[center_lat, center_lon], radius=165,
+        color="#E11D48", weight=3, fill=True, fill_color="#E11D48", fill_opacity=0.18,
+    ).add_to(m)
+    folium.Circle(
+        location=[center_lat, center_lon], radius=65,
+        color="#FEE500", weight=2.5, fill=True, fill_color="#FEE500", fill_opacity=0.45,
     ).add_to(m)
     folium.Marker(
         [center_lat, center_lon],
-        tooltip=f"[검색 대상] {matched_label}",
+        tooltip=f"[내 검색 단지] {matched_label}",
         icon=folium.Icon(color="red", icon="star", prefix="fa"),
+        z_index_offset=1000,
     ).add_to(m)
     safe_target = html.escape(clean_search_keyword(target_name))
     folium.Marker(
         [center_lat, center_lon],
+        z_index_offset=1100,
         icon=folium.DivIcon(
-            icon_size=(220, 30), icon_anchor=(-18, 22),
+            icon_size=(250, 34), icon_anchor=(-18, 26),
             html=(
-                '<div style="background:#FEE500;color:#3C1E1E;font-size:12px;'
-                'font-weight:700;padding:4px 10px;border-radius:12px 12px 12px 3px;'
-                'border:2px solid #3C1E1E;white-space:nowrap;'
-                'box-shadow:0 3px 8px rgba(0,0,0,0.3);display:inline-block;">'
-                f'★ {safe_target}</div>'
+                '<div style="background:#FEE500;color:#3C1E1E;font-size:13px;'
+                'font-weight:800;padding:5px 12px;border-radius:14px 14px 14px 3px;'
+                'border:3px solid #E11D48;white-space:nowrap;'
+                'box-shadow:0 4px 12px rgba(225,29,72,0.45);display:inline-block;">'
+                f'★ [검색] {safe_target}</div>'
             ),
         ),
     ).add_to(m)
@@ -1897,7 +2143,16 @@ if st.session_state.searched and address and address.strip():
     folium.LayerControl(position="topright", collapsed=True).add_to(m)
     st_folium(m, use_container_width=True, height=420, returned_objects=[], key="trade_radius_map")
 
-    col1, col2 = st.columns(2)
+    # [중단 2단] 레드·골드(검색 아파트) vs 퍼플·화이트(주변 비교 단지)
+    st.markdown(
+        '<div class="role-legend-bar" style="margin-top:6px;">'
+        '<span class="role-chip-target">◀ 왼쪽 · 레드/연노랑 = 내가 검색한 핵심 단지 (실거래가 빨강 강조)</span>'
+        '<span class="role-chip-nearby">▶ 오른쪽 · 보라/흰색 = 반경 내 주변 비교 단지 (행 클릭 시 아래 청록 상세 표시)</span>'
+        '</div>',
+        unsafe_allow_html=True,
+    )
+
+    col1, col2 = st.columns(2, gap="medium")
     selected_apt_name = None
     empty_filter_msg = (
         f"현재 조건({sale_badge} · {dep_badge})에 맞는 거래가 없어요. "
@@ -1905,47 +2160,74 @@ if st.session_state.searched and address and address.strip():
     )
 
     with col1:
-        st.subheader(f"⭐ 검색 아파트 실거래 정보 ({len(target_df)}건)")
-        if not target_df.empty:
-            st.metric(f"{target_name} 평균 거래금액", format_krw_price(int(target_df["price_man"].mean())))
-            st.caption("최신 거래 날짜순으로 정렬된 실거래 내역이에요.")
-            render_trade_table(format_trade_df(target_df), height=420)
-        else:
-            st.metric(f"{target_name} 평균 거래금액", "-")
-            st.caption("선택한 거래 구분·면적·가격 조건에 맞는 거래가 없어요.")
-            st.info(empty_filter_msg)
+        with st.container(key="panel_target"):
+            st.markdown(
+                f'<div class="panel-hdr-target">'
+                f'<span class="panel-pill-target">🎯 내 검색 단지</span>'
+                f'<span class="panel-hdr-title">★ 검색 아파트 실거래 ({len(target_df)}건)</span>'
+                f'</div>',
+                unsafe_allow_html=True,
+            )
+            if not target_df.empty:
+                st.metric(f"★ {target_name} 평균 거래금액", format_krw_price(int(target_df["price_man"].mean())))
+                st.caption("최신 거래 날짜순 · 노랑 하이라이트 & 빨강 실거래가 강조")
+                render_trade_table(format_trade_df(target_df, name_prefix="★ "), height=420, role="target")
+            else:
+                st.metric(f"★ {target_name} 평균 거래금액", "-")
+                st.caption("선택한 거래 구분·면적·가격 조건에 맞는 거래가 없어요.")
+                st.info(empty_filter_msg)
 
     with col2:
-        st.subheader(f"🏘️ 주변 단지 실거래 내역 ({len(nearby_df)}건)")
-        if not nearby_df.empty:
-            st.metric("주변 단지 평균 거래금액 (선택 조건 기준)", format_krw_price(int(nearby_df["price_man"].mean())))
-            st.caption("체크박스나 아파트 이름을 누르면 아래에 세부 내역이 떠요.")
-            nearby_display = format_trade_df(nearby_df)
-            event = render_trade_table(nearby_display, height=420, selectable=True, key="nearby_select_table")
-            if event and event.selection:
-                sel_idx = None
-                if event.selection.rows:
-                    sel_idx = event.selection.rows[0]
-                elif event.selection.cells:
-                    cell = event.selection.cells[0]
-                    if isinstance(cell, (list, tuple)) and len(cell) >= 1:
-                        sel_idx = cell[0]
-                    elif isinstance(cell, dict) and "row" in cell:
-                        sel_idx = cell["row"]
-                if sel_idx is not None and sel_idx < len(nearby_display):
-                    selected_apt_name = nearby_display.iloc[sel_idx]["아파트 이름"]
-        else:
-            st.metric("주변 단지 평균 거래금액 (선택 조건 기준)", "-")
-            st.caption("선택한 거래 구분·면적·가격 조건에 맞는 거래가 없어요.")
-            st.info(empty_filter_msg)
+        with st.container(key="panel_nearby"):
+            st.markdown(
+                f'<div class="panel-hdr-nearby">'
+                f'<span class="panel-pill-nearby">비교 참고</span>'
+                f'<span class="panel-hdr-title">🏘️ 주변 단지 실거래 ({len(nearby_df)}건)</span>'
+                f'</div>',
+                unsafe_allow_html=True,
+            )
+            if not nearby_df.empty:
+                st.metric("주변 단지 평균 거래금액 (선택 조건 기준)", format_krw_price(int(nearby_df["price_man"].mean())))
+                st.caption("체크박스나 아파트 이름을 누르면 아래에 청록색 상세 표가 떠요.")
+                nearby_display = format_trade_df(nearby_df)
+                event = render_trade_table(
+                    nearby_display,
+                    height=420,
+                    selectable=True,
+                    key="nearby_select_table",
+                    role="nearby",
+                )
+                if event and event.selection:
+                    sel_idx = None
+                    if event.selection.rows:
+                        sel_idx = event.selection.rows[0]
+                    elif event.selection.cells:
+                        cell = event.selection.cells[0]
+                        if isinstance(cell, (list, tuple)) and len(cell) >= 1:
+                            sel_idx = cell[0]
+                        elif isinstance(cell, dict) and "row" in cell:
+                            sel_idx = cell["row"]
+                    if sel_idx is not None and sel_idx < len(nearby_display):
+                        selected_apt_name = nearby_display.iloc[sel_idx]["아파트 이름"]
+            else:
+                st.metric("주변 단지 평균 거래금액 (선택 조건 기준)", "-")
+                st.caption("선택한 거래 구분·면적·가격 조건에 맞는 거래가 없어요.")
+                st.info(empty_filter_msg)
 
     if selected_apt_name:
-        st.divider()
-        sel_df = nearby_df[nearby_df["apt_name"] == selected_apt_name].copy()
-        st.subheader(f"🔎 선택 단지 세부 실거래 정보: {selected_apt_name} ({len(sel_df)}건)")
-        if not sel_df.empty:
-            st.metric(f"{selected_apt_name} 평균 거래금액", format_krw_price(int(sel_df["price_man"].mean())))
-            render_trade_table(format_trade_df(sel_df), height=320)
+        st.write("")
+        with st.container(key="panel_selected"):
+            sel_df = nearby_df[nearby_df["apt_name"] == selected_apt_name].copy()
+            st.markdown(
+                f'<div class="panel-hdr-selected">'
+                f'<span class="panel-pill-selected">선택 비교</span>'
+                f'<span class="panel-hdr-title">🔎 선택 단지 세부 실거래: {html.escape(str(selected_apt_name))} ({len(sel_df)}건)</span>'
+                f'</div>',
+                unsafe_allow_html=True,
+            )
+            if not sel_df.empty:
+                st.metric(f"{selected_apt_name} 평균 거래금액", format_krw_price(int(sel_df["price_man"].mean())))
+                render_trade_table(format_trade_df(sel_df), height=320, role="selected")
 
     # 검색 아파트 매수·시세 판단 보조 보드
     st.divider()
@@ -1953,6 +2235,7 @@ if st.session_state.searched and address and address.strip():
     insights = calc_target_insights(target_all_df, nearby_all_df)
     infra = get_living_infra(center_lat, center_lon)
 
+    st.markdown('<span class="target-section-badge">🎯 내 검색 단지 집중 분석</span>', unsafe_allow_html=True)
     st.subheader(f"📊 {search_keyword} 시세·수급 핵심 지표 (필터 무관 · 전체 DB 기준)")
     m1, m2, m3, m4 = st.columns(4)
     with m1:
@@ -1992,7 +2275,7 @@ if st.session_state.searched and address and address.strip():
             st.markdown("**📈 월별 거래 건수 추이**")
             trend_df = insights["monthly_trend_df"]
             if not trend_df.empty:
-                c_map = {"매매": "#3C1E1E", "전세": "#EAB308", "월세": "#9333EA"}
+                c_map = {"매매": "#E11D48", "전세": "#EAB308", "월세": "#7C3AED"}
                 st.bar_chart(trend_df, color=[c_map[c] for c in trend_df.columns], height=240)
             else:
                 st.info("월별 추이를 그릴 거래 날짜 데이터가 없습니다.")
@@ -2096,8 +2379,7 @@ if st.session_state.searched and address and address.strip():
         unsafe_allow_html=True,
     )
 else:
-    # 검색 전 안내 배너 (빈 검색 클릭 / 가격·필터 선조정 시 다음 단계 안내)
-    db_info = get_db_overview()
+    db_info = get_db_overview_v2()
 
     if empty_search_clicked or price_filter_changed or other_filter_changed:
         badges_html = ""
@@ -2125,7 +2407,7 @@ else:
             f'<div class="lp-guide-desc">{g_desc}</div>'
             f'<div class="lp-guide-steps">'
             f'<div class="lp-guide-step"><b>방법 1 · 직접 검색</b><br/>왼쪽 <b>[기준 주소 또는 아파트명 입력]</b> 칸에 단지명(예: 더샵인천스카이타워1단지)을 적은 뒤 <b>[🔍 시세 조회]</b> 버튼을 눌러주세요.</div>'
-            f'<div class="lp-guide-step"><b>방법 2 · 1초 체험 (더 빠른 방법)</b><br/>바로 아래 <b>[⚡ 인기 단지 버튼]</b> 중 하나를 누르면 입력 없이 설정하신 조건으로 즉시 조회됩니다!</div>'
+            f'<div class="lp-guide-step"><b>방법 2 · 1초 체험 (더 빠른 방법)</b><br/>바로 아래 <b>[⚡ 매매·전세·월세 풍부 단지 버튼]</b>을 누르면 입력 없이 설정하신 조건으로 즉시 조회됩니다!</div>'
             f'</div>'
             f'</div>',
             unsafe_allow_html=True,
@@ -2137,21 +2419,35 @@ else:
             '<div class="lp-hero-title">집 사기 전, <span class="lp-hero-hl">호가만 믿고 계약</span>하실 건가요?</div>'
             '<div class="lp-hero-sub">실제 찍힌 <b>국토부 실거래가</b>부터 옆 단지 비교, <b>역·초중고·마트 입지 지도</b>, 전세가율·객관 체크포인트까지!<br/>'
             '여러 사이트를 떠돌 필요 없이 <b>딱 3초 만에 한 화면</b>에서 비교해 보세요.</div>'
-            '<div class="lp-cta-hint">👈 왼쪽에 궁금한 아파트명을 입력하고 [시세 조회]를 누르거나, 아래 인기 단지를 눌러 바로 체험해 보세요!</div>'
+            '<div class="lp-cta-hint">👈 왼쪽에 궁금한 아파트명을 입력하고 [시세 조회]를 누르거나, 아래 추천 단지를 눌러 바로 체험해 보세요!</div>'
             '</div>',
             unsafe_allow_html=True,
         )
 
     if db_info and db_info["top_apts"]:
-        st.markdown('<div class="lp-section-title">⚡ 타이핑 없이 1초 체험! (DB 거래량 TOP 단지)</div>', unsafe_allow_html=True)
+        sec_label = (
+            "⚡ 타이핑 없이 1초 체험! (매매·전세·월세 모두 풍부한 단지)"
+            if db_info["all_have_3"]
+            else "⚡ 타이핑 없이 1초 체험! (매매·전세 거래가 활발한 단지)"
+        )
+        st.markdown(f'<div class="lp-section-title">{sec_label}</div>', unsafe_allow_html=True)
         q_cols = st.columns(len(db_info["top_apts"]))
-        for idx, (apt_nm, cnt) in enumerate(db_info["top_apts"]):
-            q_cols[idx].button(
-                f"🚀 {shorten_map_label(apt_nm, 14)} ({cnt}건)",
-                key=f"quick_try_{idx}",
-                on_click=_apply_quick_search,
-                args=(apt_nm,),
-            )
+        for idx, item in enumerate(db_info["top_apts"]):
+            with q_cols[idx]:
+                st.button(
+                    f"🚀 {shorten_map_label(item['name'], 14)} ({item['total']}건)",
+                    key=f"quick_try_{idx}",
+                    on_click=_apply_quick_search,
+                    args=(item["name"],),
+                )
+                st.markdown(
+                    f'<div class="lp-quick-meta">'
+                    f'<span class="qm-sale">매매 {item["sale"]}</span>'
+                    f'<span class="qm-jeonse">전세 {item["jeonse"]}</span>'
+                    f'<span class="qm-wolse">월세 {item["wolse"]}</span>'
+                    f'</div>',
+                    unsafe_allow_html=True,
+                )
 
         st.markdown(
             f'<div class="lp-stats-strip">'
@@ -2179,7 +2475,7 @@ else:
         '<div class="lp-step-card">'
         '<div class="lp-step-num">STEP 03</div>'
         '<div class="lp-step-title">🗺️ 입지·체크포인트 판독</div>'
-        '<div class="lp-step-desc">옆 단지 표를 눌러 비교하고, 아래 <b>클릭 필터 지도</b>에서 지하철·학교·마트 위치를 직접 눌러 확인하세요.</div>'
+        '<div class="lp-step-desc"><b>빨강·노랑 내 단지</b>와 <b>보라 주변 단지</b>를 비교하고, 아래 <b>클릭 필터 지도</b>에서 지하철·학교·마트 위치를 바로 확인하세요.</div>'
         '</div>'
         '</div>',
         unsafe_allow_html=True,
@@ -2190,7 +2486,7 @@ else:
         '<div class="lp-benefit-grid">'
         '<div class="lp-benefit-card">'
         '<div class="lp-benefit-title">💸 호가 말고 진짜 거래가로 판단</div>'
-        '<div class="lp-benefit-desc">검색 단지와 반경 내 주변 단지를 <b>좌우 표로 나란히</b> 띄워, 같은 평형 대비 몇 % 비싼지·싼지 한눈에 계산합니다.</div>'
+        '<div class="lp-benefit-desc"><b>내 검색 단지(빨강·노랑)</b>와 <b>주변 단지(보라)</b>를 나란히 띄워, 같은 평형 대비 몇 % 비싼지·싼지 한눈에 계산합니다.</div>'
         '</div>'
         '<div class="lp-benefit-card is-blue">'
         '<div class="lp-benefit-title">🚇 클릭 한 번에 끝나는 역·학군 지도</div>'

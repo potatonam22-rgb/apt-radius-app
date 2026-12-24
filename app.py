@@ -328,22 +328,7 @@ if st.session_state.searched and address:
     folium.LayerControl(position="topright").add_to(m)
     st_folium(m, use_container_width=True, height=480, returned_objects=[])
 
-    # [지도 아래 · 검색 아파트 표 바로 위] 거래 구분 / 전용 면적(항목별) 체크박스 필터
-    filter_col1, filter_col2 = st.columns([1, 2])
-
-    with filter_col1:
-        st.markdown("**거래 구분 필터**")
-        t_cols = st.columns(len(TRADE_TYPES))
-        for idx, t_name in enumerate(TRADE_TYPES):
-            t_cols[idx].checkbox(t_name, key=f"filter_type_{t_name}")
-
-    with filter_col2:
-        st.markdown("**전용 면적 필터 (항목별)**")
-        a_cols = st.columns(len(AREA_GROUPS))
-        for idx, a_label in enumerate(AREA_GROUPS):
-            a_cols[idx].checkbox(a_label, key=f"filter_area_{a_label}")
-
-    # [하단 2단] 왼쪽: 검색 아파트 / 오른쪽: 주변 단지 (높이 동일 정렬)
+    # [하단 2단] 왼쪽: 검색 아파트 / 오른쪽: 주변 단지
     col1, col2 = st.columns(2)
     selected_apt_name = None
 
@@ -352,19 +337,35 @@ if st.session_state.searched and address:
         if not target_df.empty:
             target_avg = int(target_df["price_man"].mean())
             st.metric(f"{target_name} 평균 거래금액", format_krw_price(target_avg))
-            st.caption("최신 거래 날짜순으로 정렬된 실거래 내역입니다.")
-            render_trade_table(format_trade_df(target_df), height=420)
         else:
             st.metric(f"{target_name} 평균 거래금액", "-")
-            st.caption("선택한 필터 조건에 해당하는 실거래 내역이 없습니다.")
-            st.info("조건에 맞는 실거래 내역이 없습니다.")
+
+        # 평균 거래금액 바로 아래 / 표 바로 위 체크박스 배치
+        t_cols = st.columns(len(TRADE_TYPES))
+        for idx, t_name in enumerate(TRADE_TYPES):
+            t_cols[idx].checkbox(t_name, key=f"filter_type_{t_name}")
+
+        a_cols = st.columns(len(AREA_GROUPS))
+        for idx, a_label in enumerate(AREA_GROUPS):
+            a_cols[idx].checkbox(a_label, key=f"filter_area_{a_label}")
+
+        if not target_df.empty:
+            render_trade_table(format_trade_df(target_df), height=420)
+        else:
+            st.info("선택한 필터 조건에 해당하는 실거래 내역이 없습니다.")
 
     with col2:
         st.subheader(f"주변 단지 실거래 내역 ({len(nearby_df)}건)")
         if not nearby_df.empty:
             nearby_avg = int(nearby_df["price_man"].mean())
             st.metric("주변 단지 평균 거래금액 (선택 조건 기준)", format_krw_price(nearby_avg))
-            st.caption("체크박스 또는 아파트 이름을 누르면 아래에 세부 거래 내역이 표시됩니다.")
+        else:
+            st.metric("주변 단지 평균 거래금액 (선택 조건 기준)", "-")
+
+        # 왼쪽 체크박스 2줄과 시작 높이를 맞추기 위한 안내 영역
+        st.markdown("<div style='height: 78px; display: flex; align-items: flex-end; padding-bottom: 10px; color: rgba(250, 250, 250, 0.6); font-size: 0.875rem;'>체크박스 또는 아파트 이름을 누르면 아래에 세부 거래 내역이 표시됩니다.</div>", unsafe_allow_html=True)
+
+        if not nearby_df.empty:
             nearby_display = format_trade_df(nearby_df)
             event = render_trade_table(
                 nearby_display,
@@ -385,9 +386,7 @@ if st.session_state.searched and address:
                 if sel_idx is not None and sel_idx < len(nearby_display):
                     selected_apt_name = nearby_display.iloc[sel_idx]["아파트 이름"]
         else:
-            st.metric("주변 단지 평균 거래금액 (선택 조건 기준)", "-")
-            st.caption("선택한 필터 조건에 해당하는 실거래 내역이 없습니다.")
-            st.info("조건에 맞는 주변 단지 거래 데이터가 없습니다.")
+            st.info("선택한 필터 조건에 해당하는 주변 단지 거래 데이터가 없습니다.")
 
     # [하단 선택 단지 상세] 주변 단지 표에서 체크박스 또는 아파트 이름 클릭 시 표시
     if selected_apt_name:

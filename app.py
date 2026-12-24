@@ -86,7 +86,7 @@ def format_trade_df(df: pd.DataFrame) -> pd.DataFrame:
     )
 
 
-def render_trade_table(display_df: pd.DataFrame, height: int = 380):
+def render_trade_table(display_df: pd.DataFrame, height: int = 420):
     st.dataframe(
         display_df,
         hide_index=True,
@@ -104,8 +104,7 @@ def render_trade_table(display_df: pd.DataFrame, height: int = 380):
     )
 
 
-st.set_page_config(page_title="반경 5km 아파트 시세 분석", layout="wide")
-st.title("주소 기반 반경 5km 아파트 시세 분석기 (MVP)")
+st.set_page_config(page_title="반경 2km 아파트 시세 분석", layout="wide")
 
 if "searched" not in st.session_state:
     st.session_state.searched = False
@@ -115,10 +114,12 @@ with st.sidebar:
         "기준 주소 또는 아파트명 입력",
         placeholder="예: 더샵인천스카이타워1단지, 도화동 1011",
     )
-    radius_km = st.slider("검색 반경 (km)", 1.0, 5.0, 5.0, 0.5)
+    radius_km = st.slider("검색 반경 (km)", 1.0, 5.0, 2.0, 0.5)
     trade_type = st.radio("거래 유형", ["전체", "매매", "전세", "월세"])
     if st.button("시세 조회", type="primary"):
         st.session_state.searched = True
+
+st.title(f"주소 기반 반경 {radius_km:g}km 아파트 시세 분석기 (MVP)")
 
 if st.session_state.searched and address:
     coord = geocode_address(address)
@@ -163,100 +164,100 @@ if st.session_state.searched and address:
     target_df = filtered[is_target].copy() if not filtered.empty else pd.DataFrame(columns=filtered.columns)
     nearby_df = filtered[~is_target].copy() if not filtered.empty else pd.DataFrame(columns=filtered.columns)
 
-    col1, col2 = st.columns([1.05, 1.25])
+    # [상단 전체 폭] 위성지도 (하단 두 표를 합친 가로 폭과 동일)
+    st.subheader(f"반경 {radius_km:g}km 지도 (총 {len(filtered)}건)")
 
-    # [왼쪽] 위성지도 + 지도 바로 아래 검색 아파트 실거래 표
-    with col1:
-        st.subheader(f"반경 {radius_km}km 지도 (총 {len(filtered)}건)")
+    zoom_level = 14 if radius_km <= 2.5 else 13
+    m = folium.Map(location=[center_lat, center_lon], zoom_start=zoom_level, tiles=None)
+    folium.TileLayer(
+        tiles="https://mt1.google.com/vt/lyrs=y&x={x}&y={y}&z={z}",
+        attr="Google Satellite Hybrid",
+        name="위성지도",
+        overlay=False,
+        control=True,
+    ).add_to(m)
+    folium.TileLayer(
+        tiles="OpenStreetMap",
+        name="일반지도",
+        overlay=False,
+        control=True,
+    ).add_to(m)
 
-        m = folium.Map(location=[center_lat, center_lon], zoom_start=13, tiles=None)
-        folium.TileLayer(
-            tiles="https://mt1.google.com/vt/lyrs=y&x={x}&y={y}&z={z}",
-            attr="Google Satellite Hybrid",
-            name="위성지도",
-            overlay=False,
-            control=True,
-        ).add_to(m)
-        folium.TileLayer(
-            tiles="OpenStreetMap",
-            name="일반지도",
-            overlay=False,
-            control=True,
-        ).add_to(m)
+    # 검색 반경 원
+    folium.Circle(
+        location=[center_lat, center_lon],
+        radius=radius_km * 1000,
+        color="#FFD700",
+        weight=2,
+        fill=True,
+        fill_color="#FFD700",
+        fill_opacity=0.06,
+    ).add_to(m)
 
-        # 검색 반경 원
-        folium.Circle(
-            location=[center_lat, center_lon],
-            radius=radius_km * 1000,
-            color="#FFD700",
-            weight=2,
+    # 주변 단지 마커
+    for _, row in nearby_df.head(200).iterrows():
+        popup = f"{row['apt_name']} | {row['trade_type']} | {row['price_man']:,}만원 | {row['area_m2']}㎡ | {row['거리(km)']}km"
+        folium.CircleMarker(
+            [row["lat"], row["lon"]],
+            radius=5,
+            popup=popup,
+            color="#FFFFFF",
+            weight=1,
             fill=True,
-            fill_color="#FFD700",
-            fill_opacity=0.06,
+            fill_color="#00E5FF",
+            fill_opacity=0.85,
         ).add_to(m)
 
-        # 주변 단지 마커
-        for _, row in nearby_df.head(200).iterrows():
-            popup = f"{row['apt_name']} | {row['trade_type']} | {row['price_man']:,}만원 | {row['area_m2']}㎡ | {row['거리(km)']}km"
-            folium.CircleMarker(
-                [row["lat"], row["lon"]],
-                radius=5,
-                popup=popup,
-                color="#FFFFFF",
-                weight=1,
-                fill=True,
-                fill_color="#00E5FF",
-                fill_opacity=0.85,
-            ).add_to(m)
-
-        # 검색 대상 물건 전용 표시 (강조 원 + 빨간 별 마커 + 상시 라벨)
-        folium.Circle(
-            location=[center_lat, center_lon],
-            radius=120,
-            color="#FF3B30",
-            weight=2,
-            fill=True,
-            fill_color="#FF3B30",
-            fill_opacity=0.25,
-        ).add_to(m)
-        folium.Marker(
-            [center_lat, center_lon],
-            tooltip=f"[검색 대상] {matched_label}",
-            icon=folium.Icon(color="red", icon="star", prefix="fa"),
-        ).add_to(m)
-        folium.Marker(
-            [center_lat, center_lon],
-            icon=folium.DivIcon(
-                icon_size=(220, 30),
-                icon_anchor=(-18, 22),
-                html=(
-                    '<div style="background:#FF3B30;color:#FFFFFF;font-size:12px;'
-                    'font-weight:700;padding:3px 8px;border-radius:4px;'
-                    'border:1px solid #FFFFFF;white-space:nowrap;'
-                    'box-shadow:0 2px 6px rgba(0,0,0,0.45);display:inline-block;">'
-                    f'★ {target_name}</div>'
-                ),
+    # 검색 대상 물건 전용 표시 (강조 원 + 빨간 별 마커 + 상시 라벨)
+    folium.Circle(
+        location=[center_lat, center_lon],
+        radius=120,
+        color="#FF3B30",
+        weight=2,
+        fill=True,
+        fill_color="#FF3B30",
+        fill_opacity=0.25,
+    ).add_to(m)
+    folium.Marker(
+        [center_lat, center_lon],
+        tooltip=f"[검색 대상] {matched_label}",
+        icon=folium.Icon(color="red", icon="star", prefix="fa"),
+    ).add_to(m)
+    folium.Marker(
+        [center_lat, center_lon],
+        icon=folium.DivIcon(
+            icon_size=(220, 30),
+            icon_anchor=(-18, 22),
+            html=(
+                '<div style="background:#FF3B30;color:#FFFFFF;font-size:12px;'
+                'font-weight:700;padding:3px 8px;border-radius:4px;'
+                'border:1px solid #FFFFFF;white-space:nowrap;'
+                'box-shadow:0 2px 6px rgba(0,0,0,0.45);display:inline-block;">'
+                f'★ {target_name}</div>'
             ),
-        ).add_to(m)
+        ),
+    ).add_to(m)
 
-        folium.LayerControl(position="topright").add_to(m)
-        st_folium(m, width=650, height=450, returned_objects=[])
+    folium.LayerControl(position="topright").add_to(m)
+    st_folium(m, use_container_width=True, height=480, returned_objects=[])
 
-        # 지도 바로 아래: 검색 아파트 실거래 정보
+    # [하단 2단] 왼쪽: 검색 아파트 실거래 정보 / 오른쪽: 주변 단지 실거래 내역
+    col1, col2 = st.columns(2)
+
+    with col1:
         st.subheader(f"★ 검색 아파트 실거래 정보 ({len(target_df)}건)")
         if not target_df.empty:
             target_avg = int(target_df["price_man"].mean())
             st.metric(f"{target_name} 평균 거래금액", f"{target_avg:,}만원")
-            render_trade_table(format_trade_df(target_df), height=280)
+            render_trade_table(format_trade_df(target_df), height=420)
         else:
             st.info("최근 수집된 기간 내 해당 아파트의 일치하는 실거래 내역이 없습니다.")
 
-    # [오른쪽] 주변 단지 실거래 내역
     with col2:
         st.subheader(f"주변 단지 실거래 내역 ({len(nearby_df)}건)")
         if not nearby_df.empty:
             nearby_avg = int(nearby_df["price_man"].mean())
             st.metric("주변 단지 평균 거래금액 (선택 조건 기준)", f"{nearby_avg:,}만원")
-            render_trade_table(format_trade_df(nearby_df), height=770)
+            render_trade_table(format_trade_df(nearby_df), height=420)
         else:
             st.info("조건에 맞는 주변 단지 거래 데이터가 없습니다.")

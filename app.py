@@ -15,6 +15,14 @@ load_dotenv()
 KAKAO_REST_KEY = os.getenv("KAKAO_REST_KEY")
 DB_PATH = "apt_data.db"
 
+AREA_GROUPS = [
+    "59㎡ 미만",
+    "59~73㎡",
+    "74~83㎡",
+    "84~99㎡",
+    "100㎡ 이상",
+]
+
 
 def haversine_km(lat1, lon1, lat2, lon2):
     r = 6371.0
@@ -33,6 +41,19 @@ def normalize_name(name: str) -> str:
     s = re.sub(r"\s+", "", str(name or ""))
     s = s.replace("아파트", "")
     return s.lower()
+
+
+def classify_area(area_m2: float) -> str:
+    """전용 면적(㎡)을 보기 쉬운 구간으로 분류"""
+    if area_m2 < 59:
+        return "59㎡ 미만"
+    if area_m2 < 74:
+        return "59~73㎡"
+    if area_m2 < 84:
+        return "74~83㎡"
+    if area_m2 < 100:
+        return "84~99㎡"
+    return "100㎡ 이상"
 
 
 def format_krw_price(price_man) -> str:
@@ -126,7 +147,12 @@ def format_trade_df(df: pd.DataFrame) -> pd.DataFrame:
     )
 
 
-def render_trade_table(display_df: pd.DataFrame, height: int = 420, selectable: bool = False, key: str = None):
+def render_trade_table(
+    display_df: pd.DataFrame,
+    height: int = 420,
+    selectable: bool = False,
+    key: str = None,
+):
     kwargs = dict(
         hide_index=True,
         column_config={
@@ -143,7 +169,7 @@ def render_trade_table(display_df: pd.DataFrame, height: int = 420, selectable: 
     )
     if selectable:
         kwargs["on_select"] = "rerun"
-        kwargs["selection_mode"] = "single-row"
+        kwargs["selection_mode"] = ["single-row", "single-cell"]
         kwargs["key"] = key
     return st.dataframe(display_df, **kwargs)
 
@@ -159,7 +185,6 @@ with st.sidebar:
         placeholder="예: 더샵인천스카이타워1단지, 도화동 1011",
     )
     radius_km = st.slider("검색 반경 (km)", 1.0, 5.0, 2.0, 0.5)
-    trade_type = st.radio("거래 유형", ["전체", "매매", "전세", "월세"])
     if st.button("시세 조회", type="primary"):
         st.session_state.searched = True
 
@@ -186,10 +211,39 @@ if st.session_state.searched and address:
         lambda row: round(haversine_km(center_lat, center_lon, row["lat"], row["lon"]), 2),
         axis=1,
     )
-    filtered = df[df["거리(km)"] <= radius_km].copy()
+    df["면적구간"] = df["area_m2"].apply(classify_area)
+    base_filtered = df[df["거리(km)"] <= radius_km].copy()
 
-    if trade_type != "전체":
-        filtered = filtered[filtered["trade_type"] == trade_type]
+    # [표 위 공통 필터 체크박스] 거래 구분 / 전용 면적(항목별)
+    filter_col1, filter_col2 = st.columns([1, 2])
+
+    with filter_col1:
+        st.markdown("**거래 구분 필터**")
+        t_cols = st.columns(3)
+        selected_types = []
+        for idx, t_name in enumerate(["매매", "전세", "월세"]):
+            if t_cols[idx].checkbox(t_name, value=True, key=f"filter_type_{t_name}"):
+                selected_types.append(t_name)
+
+    with filter_col2:
+        st.markdown("**전용 면적 필터 (항목별)**")
+        a_cols = st.columns(len(AREA_GROUPS))
+        selected_areas = []
+        for idx, a_label in enumerate(AREA_GROUPS):
+            if a_cols[idx].checkbox(a_label, value=True, key=f"filter_area_{a_label}"):
+                selected_areas.append(a_label)
+
+    # 필터 적용
+    filtered = base_filtered.copy()
+    if selected_types:
+        filtered = filtered[filtered["trade_type"].isin(selected_types)]
+    else:
+        filtered = filtered.iloc[0:0]
+
+    if selected_areas:
+        filtered = filtered[filtered["면적구간"].isin(selected_areas)]
+    else:
+        filtered = filtered.iloc[0:0]
 
     # 검색 아파트 vs 주변 단지 분리
     norm_target = normalize_name(target_name)
@@ -283,7 +337,7 @@ if st.session_state.searched and address:
     folium.LayerControl(position="topright").add_to(m)
     st_folium(m, use_container_width=True, height=480, returned_objects=[])
 
-    # [하단 2단] 왼쪽: 검색 아파트 / 오른쪽: 주변 단지
+    # [하단 2단] 왼쪽: 검색 아파트 / 오른쪽: 주변 단지 (모든 상단 요소 높이 동일 맞춤)
     col1, col2 = st.columns(2)
     selected_apt_name = None
 
@@ -292,31 +346,44 @@ if st.session_state.searched and address:
         if not target_df.empty:
             target_avg = int(target_df["price_man"].mean())
             st.metric(f"{target_name} 평균 거래금액", format_krw_price(target_avg))
+            st.caption("최신 거래 날짜순으로 정렬된 실거래 내역입니다.")
             render_trade_table(format_trade_df(target_df), height=420)
         else:
-            st.info("최근 수집된 기간 내 해당 아파트의 일치하는 실거래 내역이 없습니다.")
+            st.metric(f"{target_name} 평균 거래금액", "-")
+            st.caption("선택한 필터 조건에 해당하는 실거래 내역이 없습니다.")
+            st.info("조건에 맞는 실거래 내역이 없습니다.")
 
     with col2:
         st.subheader(f"주변 단지 실거래 내역 ({len(nearby_df)}건)")
         if not nearby_df.empty:
             nearby_avg = int(nearby_df["price_man"].mean())
             st.metric("주변 단지 평균 거래금액 (선택 조건 기준)", format_krw_price(nearby_avg))
-            st.caption("원하는 행을 클릭하면 아래에 해당 아파트의 세부 거래 내역이 따로 표시됩니다.")
+            st.caption("체크박스 또는 아파트 이름을 누르면 아래에 세부 거래 내역이 표시됩니다.")
             nearby_display = format_trade_df(nearby_df)
             event = render_trade_table(
                 nearby_display,
-                height=392,
+                height=420,
                 selectable=True,
                 key="nearby_select_table",
             )
-            if event and event.selection and event.selection.rows:
-                sel_idx = event.selection.rows[0]
-                if sel_idx < len(nearby_display):
+            if event and event.selection:
+                sel_idx = None
+                if event.selection.rows:
+                    sel_idx = event.selection.rows[0]
+                elif event.selection.cells:
+                    cell = event.selection.cells[0]
+                    if isinstance(cell, (list, tuple)) and len(cell) >= 1:
+                        sel_idx = cell[0]
+                    elif isinstance(cell, dict) and "row" in cell:
+                        sel_idx = cell["row"]
+                if sel_idx is not None and sel_idx < len(nearby_display):
                     selected_apt_name = nearby_display.iloc[sel_idx]["아파트 이름"]
         else:
+            st.metric("주변 단지 평균 거래금액 (선택 조건 기준)", "-")
+            st.caption("선택한 필터 조건에 해당하는 실거래 내역이 없습니다.")
             st.info("조건에 맞는 주변 단지 거래 데이터가 없습니다.")
 
-    # [하단 선택 단지 상세] 주변 단지 표에서 행 클릭 시 따로 표시
+    # [하단 선택 단지 상세] 주변 단지 표에서 체크박스 또는 아파트 이름 클릭 시 표시
     if selected_apt_name:
         st.divider()
         sel_df = nearby_df[nearby_df["apt_name"] == selected_apt_name].copy()

@@ -27,25 +27,38 @@ def haversine_km(lat1, lon1, lat2, lon2):
     return 2 * r * math.asin(math.sqrt(a))
 
 
-def geocode_address(address: str):
-    url = "https://dapi.kakao.com/v2/local/search/address.json"
+def geocode_address(query: str):
     headers = {"Authorization": f"KakaoAK {KAKAO_REST_KEY}"}
-    res = requests.get(url, headers=headers, params={"query": address}, timeout=5)
+
+    # 1) 도로명·지번 주소 검색 시도
+    addr_url = "https://dapi.kakao.com/v2/local/search/address.json"
+    res = requests.get(addr_url, headers=headers, params={"query": query}, timeout=5)
     docs = res.json().get("documents", [])
-    if not docs:
-        return None
-    return float(docs[0]["y"]), float(docs[0]["x"])
+    if docs:
+        return float(docs[0]["y"]), float(docs[0]["x"]), docs[0].get("address_name", query)
+
+    # 2) 실패 시 아파트명·건물명 등 키워드 검색 시도
+    kw_url = "https://dapi.kakao.com/v2/local/search/keyword.json"
+    res = requests.get(kw_url, headers=headers, params={"query": query}, timeout=5)
+    docs = res.json().get("documents", [])
+    if docs:
+        label = f"{docs[0].get('place_name', query)} ({docs[0].get('address_name', '')})"
+        return float(docs[0]["y"]), float(docs[0]["x"]), label
+
+    return None
 
 
 st.set_page_config(page_title="반경 5km 아파트 시세 분석", layout="wide")
 st.title("주소 기반 반경 5km 아파트 시세 분석기 (MVP)")
 
-# 버튼 클릭 상태 기억용 초기화
 if "searched" not in st.session_state:
     st.session_state.searched = False
 
 with st.sidebar:
-    address = st.text_input("기준 주소 입력", placeholder="예: 인천 미추홀구 도화동 1011")
+    address = st.text_input(
+        "기준 주소 또는 아파트명 입력",
+        placeholder="예: 더샵인천스카이타워1단지, 도화동 1011",
+    )
     radius_km = st.slider("검색 반경 (km)", 1.0, 5.0, 5.0, 0.5)
     trade_type = st.radio("거래 유형", ["전체", "매매", "전세", "월세"])
     if st.button("시세 조회", type="primary"):
@@ -54,10 +67,11 @@ with st.sidebar:
 if st.session_state.searched and address:
     coord = geocode_address(address)
     if not coord:
-        st.error("주소를 찾지 못했습니다. 도로명 또는 지번 주소를 정확히 입력해 주세요.")
+        st.error("주소를 찾지 못했습니다. 아파트명, 도로명 또는 지번 주소를 다시 확인해 주세요.")
         st.stop()
 
-    center_lat, center_lon = coord
+    center_lat, center_lon, matched_label = coord
+    st.caption(f"검색 기준 위치: {matched_label}")
 
     if not os.path.exists(DB_PATH):
         st.warning("apt_data.db 파일이 없습니다. 먼저 collect_data.py를 실행해 주세요.")
@@ -92,7 +106,11 @@ if st.session_state.searched and address:
             fill=True,
             fill_opacity=0.08,
         ).add_to(m)
-        folium.Marker([center_lat, center_lon], tooltip="기준 주소", icon=folium.Icon(color="red")).add_to(m)
+        folium.Marker(
+            [center_lat, center_lon],
+            tooltip=matched_label,
+            icon=folium.Icon(color="red"),
+        ).add_to(m)
 
         for _, row in filtered.head(200).iterrows():
             popup = f"{row['apt_name']} | {row['trade_type']} | {row['price_man']:,}만원 | {row['area_m2']}㎡"
@@ -104,7 +122,6 @@ if st.session_state.searched and address:
                 fill=True,
             ).add_to(m)
 
-        # 지도 조작 시 화면이 사라지거나 깜빡이지 않도록 설정
         st_folium(m, width=650, height=500, returned_objects=[])
 
     with col2:

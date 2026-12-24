@@ -15,6 +15,7 @@ load_dotenv()
 KAKAO_REST_KEY = os.getenv("KAKAO_REST_KEY")
 DB_PATH = "apt_data.db"
 
+TRADE_TYPES = ["매매", "전세", "월세"]
 AREA_GROUPS = [
     "59㎡ 미만",
     "59~73㎡",
@@ -179,6 +180,12 @@ st.set_page_config(page_title="반경 2km 아파트 시세 분석", layout="wide
 if "searched" not in st.session_state:
     st.session_state.searched = False
 
+# 필터 체크박스 기본값 초기화 (지도와 표 동기화용)
+for t_name in TRADE_TYPES:
+    st.session_state.setdefault(f"filter_type_{t_name}", True)
+for a_label in AREA_GROUPS:
+    st.session_state.setdefault(f"filter_area_{a_label}", True)
+
 with st.sidebar:
     address = st.text_input(
         "기준 주소 또는 아파트명 입력",
@@ -214,34 +221,18 @@ if st.session_state.searched and address:
     df["면적구간"] = df["area_m2"].apply(classify_area)
     base_filtered = df[df["거리(km)"] <= radius_km].copy()
 
-    # [표 위 공통 필터 체크박스] 거래 구분 / 전용 면적(항목별)
-    filter_col1, filter_col2 = st.columns([1, 2])
+    # 지도 그리기 전에 현재 체크박스 상태를 session_state에서 먼저 반영
+    active_types = [t for t in TRADE_TYPES if st.session_state[f"filter_type_{t}"]]
+    active_areas = [a for a in AREA_GROUPS if st.session_state[f"filter_area_{a}"]]
 
-    with filter_col1:
-        st.markdown("**거래 구분 필터**")
-        t_cols = st.columns(3)
-        selected_types = []
-        for idx, t_name in enumerate(["매매", "전세", "월세"]):
-            if t_cols[idx].checkbox(t_name, value=True, key=f"filter_type_{t_name}"):
-                selected_types.append(t_name)
-
-    with filter_col2:
-        st.markdown("**전용 면적 필터 (항목별)**")
-        a_cols = st.columns(len(AREA_GROUPS))
-        selected_areas = []
-        for idx, a_label in enumerate(AREA_GROUPS):
-            if a_cols[idx].checkbox(a_label, value=True, key=f"filter_area_{a_label}"):
-                selected_areas.append(a_label)
-
-    # 필터 적용
     filtered = base_filtered.copy()
-    if selected_types:
-        filtered = filtered[filtered["trade_type"].isin(selected_types)]
+    if active_types:
+        filtered = filtered[filtered["trade_type"].isin(active_types)]
     else:
         filtered = filtered.iloc[0:0]
 
-    if selected_areas:
-        filtered = filtered[filtered["면적구간"].isin(selected_areas)]
+    if active_areas:
+        filtered = filtered[filtered["면적구간"].isin(active_areas)]
     else:
         filtered = filtered.iloc[0:0]
 
@@ -337,7 +328,22 @@ if st.session_state.searched and address:
     folium.LayerControl(position="topright").add_to(m)
     st_folium(m, use_container_width=True, height=480, returned_objects=[])
 
-    # [하단 2단] 왼쪽: 검색 아파트 / 오른쪽: 주변 단지 (모든 상단 요소 높이 동일 맞춤)
+    # [지도 아래 · 검색 아파트 표 바로 위] 거래 구분 / 전용 면적(항목별) 체크박스 필터
+    filter_col1, filter_col2 = st.columns([1, 2])
+
+    with filter_col1:
+        st.markdown("**거래 구분 필터**")
+        t_cols = st.columns(len(TRADE_TYPES))
+        for idx, t_name in enumerate(TRADE_TYPES):
+            t_cols[idx].checkbox(t_name, key=f"filter_type_{t_name}")
+
+    with filter_col2:
+        st.markdown("**전용 면적 필터 (항목별)**")
+        a_cols = st.columns(len(AREA_GROUPS))
+        for idx, a_label in enumerate(AREA_GROUPS):
+            a_cols[idx].checkbox(a_label, key=f"filter_area_{a_label}")
+
+    # [하단 2단] 왼쪽: 검색 아파트 / 오른쪽: 주변 단지 (높이 동일 정렬)
     col1, col2 = st.columns(2)
     selected_apt_name = None
 

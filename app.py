@@ -73,7 +73,7 @@ SCHOOL_EXCLUDE_WORDS = (
 
 
 def make_naver_search_url(apt_name: str) -> str:
-    """네이버 부동산 단지/매물 검색 직행 링크 (지원하지 않던 new.land /search 대체)"""
+    """네이버 부동산 단지/매물 검색 직행 링크"""
     q = str(apt_name or "").strip()
     return f"https://m.land.naver.com/search/result/{quote(q)}"
 
@@ -1586,106 +1586,220 @@ st.markdown(
     p, label, [data-testid="stCaptionContainer"], [data-testid="stMarkdownContainer"] { color: #3C1E1E !important; font-family: 'Noto Sans KR', sans-serif; }
     h2, h3 { font-family: 'Jua', 'Noto Sans KR', sans-serif !important; color: #3C1E1E !important; letter-spacing: 0.2px; font-size: 1.24rem !important; word-break: keep-all; }
 
-    /* 상단 검색 바 */
+    /* ================= [1] 상단 검색 바 (실거래 톡톡) ================= */
     div.st-key-panel_top_search {
-        background: linear-gradient(180deg, #FEE500 0%, #FFF6BF 65%, #FFFBE0 100%) !important;
+        background: linear-gradient(180deg, #FEE500 0%, #FFF6BF 62%, #FFFBE0 100%) !important;
         border: 2px solid #F0D400 !important;
-        border-radius: 18px !important;
-        padding: 10px 14px 10px 14px !important;
-        margin-bottom: 6px !important;
-        box-shadow: 0 4px 12px rgba(60, 30, 30, 0.09) !important;
+        border-radius: 20px !important;
+        padding: 14px 18px 14px 18px !important;
+        margin-bottom: 10px !important;
+        box-shadow: 0 5px 14px rgba(60, 30, 30, 0.09) !important;
     }
-    div.st-key-panel_top_search [data-testid="stVerticalBlock"] { gap: 0.35rem !important; }
-    .top-search-hdr { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-    .top-search-sub { font-size: 0.78rem; font-weight: 700; color: #5C4444; word-break: keep-all; }
+    div.st-key-panel_top_search [data-testid="stVerticalBlock"] { gap: 0.65rem !important; }
+    .top-search-hdr { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+    .top-search-sub { font-size: 0.85rem; font-weight: 700; color: #5C4444; word-break: keep-all; }
     .kakao-brand-badge {
         display: inline-block; background: #3C1E1E; color: #FEE500;
-        font-family: 'Jua', 'Noto Sans KR', sans-serif; font-size: 1rem;
-        padding: 4px 12px; border-radius: 14px 14px 14px 4px;
+        font-family: 'Jua', 'Noto Sans KR', sans-serif; font-size: 1.05rem;
+        padding: 5px 14px; border-radius: 15px 15px 15px 4px;
         box-shadow: 0 2px 6px rgba(60, 30, 30, 0.16);
     }
-    div.st-key-panel_top_search input {
-        background-color: #FFFFFF !important; color: #3C1E1E !important;
-        border: 2px solid #EED65A !important; border-radius: 12px !important; font-weight: 500 !important;
+    div.st-key-row_search_main div[data-testid="stTextInput"] label p {
+        font-size: 0.86rem !important; font-weight: 800 !important; color: #3C1E1E !important;
     }
-    div.st-key-panel_top_search input:focus {
+    div.st-key-row_search_main input {
+        background-color: #FFFFFF !important; color: #3C1E1E !important;
+        border: 2px solid #EED65A !important; border-radius: 12px !important;
+        font-weight: 600 !important; font-size: 0.96rem !important;
+        min-height: 2.7rem !important; height: 2.7rem !important;
+    }
+    div.st-key-row_search_main input:focus {
         border-color: #3C1E1E !important; box-shadow: 0 0 0 2px rgba(60, 30, 30, 0.12) !important;
     }
-    div.st-key-panel_top_search button[kind="primary"],
-    div.st-key-panel_top_search button[data-testid="stBaseButton-primary"] {
+    div.st-key-row_search_main button[kind="primary"],
+    div.st-key-row_search_main button[data-testid="stBaseButton-primary"] {
         background-color: #3C1E1E !important; color: #FEE500 !important; border: none !important;
-        border-radius: 12px !important; padding: 0.48rem 0.9rem !important; width: 100% !important;
-        box-shadow: 0 3px 8px rgba(60, 30, 30, 0.2) !important;
+        border-radius: 12px !important; min-height: 2.7rem !important; height: 2.7rem !important;
+        padding: 0 1.1rem !important; width: 100% !important; white-space: nowrap !important;
+        box-shadow: 0 3px 8px rgba(60, 30, 30, 0.22) !important;
     }
-    div.st-key-panel_top_search button[kind="primary"]:hover,
-    div.st-key-panel_top_search button[data-testid="stBaseButton-primary"]:hover { background-color: #552B2B !important; }
-    div.st-key-panel_top_search button[kind="primary"] p,
-    div.st-key-panel_top_search button[data-testid="stBaseButton-primary"] p {
-        color: #FEE500 !important; font-weight: 700 !important; font-size: 0.95rem !important;
+    div.st-key-row_search_main button[kind="primary"]:hover,
+    div.st-key-row_search_main button[data-testid="stBaseButton-primary"]:hover {
+        background-color: #552B2B !important;
+    }
+    div.st-key-row_search_main button[kind="primary"] p,
+    div.st-key-row_search_main button[data-testid="stBaseButton-primary"] p {
+        color: #FEE500 !important; font-weight: 800 !important; font-size: 0.96rem !important;
+        white-space: nowrap !important; margin: 0 !important;
+    }
+    div.st-key-row_search_radius [data-testid="stSlider"] label p {
+        font-size: 0.85rem !important; font-weight: 800 !important; color: #3C1E1E !important;
+    }
+    .radius-chip {
+        display: inline-flex; align-items: center; justify-content: center; width: 100%;
+        background: rgba(255, 255, 255, 0.88); border: 1.5px solid #EED65A;
+        color: #3C1E1E; border-radius: 12px; padding: 8px 10px;
+        font-size: 0.82rem; font-weight: 800; white-space: nowrap;
     }
 
-    /* [항상 노출 · 초슬림] 상단 필터 바 */
+    /* ================= [2] 상단 상시 노출 · 가독성 강화 필터 카드 ================= */
     div.st-key-panel_top_filters {
         background: #FFFFFF !important;
         border: 2px solid #EED65A !important;
-        border-radius: 16px !important;
-        padding: 9px 14px 6px 14px !important;
-        margin-bottom: 10px !important;
-        box-shadow: 0 3px 10px rgba(60, 30, 30, 0.06) !important;
+        border-radius: 20px !important;
+        padding: 15px 18px 16px 18px !important;
+        margin-bottom: 12px !important;
+        box-shadow: 0 4px 14px rgba(60, 30, 30, 0.06) !important;
     }
-    div.st-key-panel_top_filters [data-testid="stVerticalBlock"] { gap: 0.28rem !important; }
-    .flt-label {
-        font-size: 0.77rem; font-weight: 800; color: #3C1E1E;
-        margin: 0 0 2px 2px; line-height: 1.2;
+    div.st-key-panel_top_filters [data-testid="stVerticalBlock"] { gap: 0.65rem !important; }
+    .flt-head-wrap { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .flt-head-title {
+        font-family: 'Jua', 'Noto Sans KR', sans-serif; font-size: 1.12rem; color: #3C1E1E;
     }
-    /* st.pills 버튼 칩 슬림·고대비 조정 */
-    div.st-key-panel_top_filters [data-testid="stButtonGroup"] { gap: 0.28rem !important; }
+    .flt-head-status {
+        display: inline-block; background: #FFF6BF; border: 1px solid #F0D400;
+        color: #5C4444; font-size: 0.78rem; font-weight: 700;
+        padding: 3px 10px; border-radius: 999px;
+    }
+    .flt-head-status.is-active {
+        background: #FFE4E6; border-color: #FDA4AF; color: #9F1239;
+    }
+    hr.flt-div {
+        margin: 2px 0 !important;
+        border: none !important;
+        border-top: 1px solid #EFECE2 !important;
+    }
+    .flt-row-label {
+        display: inline-flex; align-items: center; gap: 5px;
+        font-size: 0.9rem; font-weight: 800; color: #3C1E1E;
+        line-height: 1.35; padding: 4px 0; white-space: nowrap;
+    }
+
+    /* 알약 버튼 크기·여백 확대 & 글씨 잘림 방지 & 선택/미선택 선명 대비 */
+    div.st-key-panel_top_filters [data-testid="stButtonGroup"] {
+        display: flex !important;
+        flex-wrap: wrap !important;
+        gap: 8px !important;
+        align-items: center !important;
+        padding: 2px 0 !important;
+    }
     div.st-key-panel_top_filters [data-testid="stButtonGroup"] button {
-        min-height: 1.88rem !important;
+        min-height: 2.35rem !important;
         height: auto !important;
-        padding: 0.16rem 0.62rem !important;
+        padding: 0.38rem 1rem !important;
         border-radius: 999px !important;
-        font-size: 0.78rem !important;
-        font-weight: 700 !important;
+        white-space: nowrap !important;
+        overflow: visible !important;
+        line-height: 1.35 !important;
+        display: inline-flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+        transition: all 0.14s ease !important;
     }
-    div.st-key-panel_top_filters [data-testid="stButtonGroup"] button p {
-        font-size: 0.78rem !important;
+    div.st-key-panel_top_filters [data-testid="stButtonGroup"] button p,
+    div.st-key-panel_top_filters [data-testid="stButtonGroup"] button span {
+        font-size: 0.88rem !important;
         font-weight: 700 !important;
+        line-height: 1.35 !important;
+        white-space: nowrap !important;
+        margin: 0 !important;
     }
-    /* 초기화 버튼 전용 슬림 스타일 */
+    /* 선택됨 (진한 카카오 브라운 배경 + 노랑 글씨) */
+    div.st-key-panel_top_filters [data-testid="stButtonGroup"] button[data-testid="stBaseButton-pillsActive"],
+    div.st-key-panel_top_filters [data-testid="stButtonGroup"] button[kind="pillsActive"],
+    div.st-key-panel_top_filters [data-testid="stButtonGroup"] button[aria-pressed="true"] {
+        background-color: #3C1E1E !important;
+        border: 2px solid #3C1E1E !important;
+        color: #FEE500 !important;
+        box-shadow: 0 2px 6px rgba(60, 30, 30, 0.2) !important;
+    }
+    div.st-key-panel_top_filters [data-testid="stButtonGroup"] button[data-testid="stBaseButton-pillsActive"] p,
+    div.st-key-panel_top_filters [data-testid="stButtonGroup"] button[kind="pillsActive"] p,
+    div.st-key-panel_top_filters [data-testid="stButtonGroup"] button[aria-pressed="true"] p {
+        color: #FEE500 !important;
+    }
+    /* 미선택 (부드러운 흰색/연회색 배경 + 회색 글씨) */
+    div.st-key-panel_top_filters [data-testid="stButtonGroup"] button[data-testid="stBaseButton-pills"],
+    div.st-key-panel_top_filters [data-testid="stButtonGroup"] button[kind="pills"],
+    div.st-key-panel_top_filters [data-testid="stButtonGroup"] button[aria-pressed="false"] {
+        background-color: #F8FAFC !important;
+        border: 1.5px solid #CBD5E1 !important;
+        color: #475569 !important;
+    }
+    div.st-key-panel_top_filters [data-testid="stButtonGroup"] button[data-testid="stBaseButton-pills"] p,
+    div.st-key-panel_top_filters [data-testid="stButtonGroup"] button[kind="pills"] p,
+    div.st-key-panel_top_filters [data-testid="stButtonGroup"] button[aria-pressed="false"] p {
+        color: #475569 !important;
+    }
+    div.st-key-panel_top_filters [data-testid="stButtonGroup"] button:hover {
+        border-color: #3C1E1E !important;
+        transform: translateY(-1px);
+    }
+
+    /* 초기화 버튼 */
     div.st-key-btn_wrap_reset button {
         background: #FFF6BF !important; color: #3C1E1E !important;
         border: 1.5px solid #D9C455 !important; border-radius: 999px !important;
-        min-height: 1.9rem !important; padding: 0.15rem 0.6rem !important; width: 100% !important;
+        min-height: 2.2rem !important; height: 2.2rem !important;
+        padding: 0 0.9rem !important; width: 100% !important; white-space: nowrap !important;
     }
     div.st-key-btn_wrap_reset button:hover { background: #FEE500 !important; border-color: #3C1E1E !important; }
     div.st-key-btn_wrap_reset button p {
-        color: #3C1E1E !important; font-size: 0.77rem !important; font-weight: 800 !important;
+        color: #3C1E1E !important; font-size: 0.84rem !important; font-weight: 800 !important;
+        white-space: nowrap !important; margin: 0 !important;
     }
+
     /* 체크박스 폴백 시 가로 정렬 유지 */
     div.st-key-row_trade_types [data-testid="stHorizontalBlock"],
     div.st-key-row_areas [data-testid="stHorizontalBlock"] {
-        display: flex !important; flex-direction: row !important; flex-wrap: wrap !important; gap: 0.1rem 0.7rem !important;
+        display: flex !important; flex-direction: row !important; flex-wrap: wrap !important; gap: 0.25rem 0.9rem !important;
     }
     div.st-key-row_trade_types [data-testid="stHorizontalBlock"] > div,
     div.st-key-row_areas [data-testid="stHorizontalBlock"] > div {
         width: auto !important; min-width: fit-content !important; flex: 0 0 auto !important;
     }
 
-    /* 초슬림 가격 헤더 + 눈금 */
-    .flt-price-hdr {
-        display: flex; justify-content: space-between; align-items: center;
-        background: #FFFBEA; border: 1px solid #F0D400; border-radius: 9px;
-        padding: 3px 9px; margin: 2px 0 -4px 0;
-        font-size: 0.77rem; font-weight: 700; color: #3C1E1E;
+    /* 가격 슬라이더 독립 서브 카드 (마이너스 여백 완전 제거 + 손잡이 라벨 전용 공간 확보) */
+    div.st-key-box_sale_filter,
+    div.st-key-box_dep_filter {
+        background: #FFFDF3 !important;
+        border: 1.5px solid #F1DF82 !important;
+        border-radius: 14px !important;
+        padding: 12px 16px 12px 16px !important;
     }
-    .flt-price-val { color: #039C46; font-weight: 800; font-size: 0.77rem; }
+    div.st-key-box_sale_filter [data-testid="stVerticalBlock"],
+    div.st-key-box_dep_filter [data-testid="stVerticalBlock"] {
+        gap: 0.2rem !important;
+    }
+    .flt-price-hdr {
+        display: flex; justify-content: space-between; align-items: center; gap: 8px;
+        margin: 0 0 24px 0 !important;
+        padding: 0 0 8px 0 !important;
+        border-bottom: 1px dashed #EBD98A;
+        font-size: 0.92rem; font-weight: 800; color: #3C1E1E;
+        line-height: 1.3;
+    }
+    .flt-price-badge {
+        display: inline-block;
+        background: #DCFCE7; border: 1px solid #86EFAC;
+        color: #166534; font-weight: 800; font-size: 0.82rem;
+        padding: 2px 10px; border-radius: 999px; white-space: nowrap;
+    }
+    .flt-price-badge.is-filtered {
+        background: #3C1E1E; border-color: #3C1E1E; color: #FEE500;
+    }
+    div.st-key-box_sale_filter [data-testid="stSlider"],
+    div.st-key-box_dep_filter [data-testid="stSlider"] {
+        padding-top: 6px !important;
+        padding-bottom: 2px !important;
+    }
     .flt-ticks {
-        display: flex; justify-content: space-between; font-size: 0.64rem;
-        color: #6B5353; font-weight: 600; margin: -12px 2px 0 2px;
+        display: flex; justify-content: space-between; font-size: 0.72rem;
+        color: #6B5353; font-weight: 600; margin: 4px 2px 0 2px !important;
+        line-height: 1.2;
     }
 
-    .kakao-title-wrap { margin: 0.1rem 0 0.5rem 0; }
+    .kakao-title-wrap { margin: 0.1rem 0 0.55rem 0; }
     .kakao-title-bubble {
         display: inline-block; background: #FEE500; color: #3C1E1E;
         font-family: 'Jua', 'Noto Sans KR', sans-serif; font-size: clamp(1.12rem, 2.2vw, 1.82rem);
@@ -1694,9 +1808,9 @@ st.markdown(
         word-break: keep-all;
     }
     .kakao-caption-bubble {
-        display: inline-block; background: #FFFFFF; color: #3C1E1E; font-size: 0.85rem;
-        padding: 6px 13px; border-radius: 14px 14px 14px 4px;
-        box-shadow: 0 2px 8px rgba(60, 30, 30, 0.07); margin-bottom: 0.6rem; word-break: keep-all;
+        display: inline-block; background: #FFFFFF; color: #3C1E1E; font-size: 0.86rem;
+        padding: 7px 14px; border-radius: 14px 14px 14px 4px;
+        box-shadow: 0 2px 8px rgba(60, 30, 30, 0.07); margin-bottom: 0.65rem; word-break: keep-all;
     }
 
     .role-legend-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 2px 0 8px 0; }
@@ -1716,7 +1830,6 @@ st.markdown(
         border-radius: 999px; padding: 3px 10px; font-size: 0.76rem; font-weight: 700;
     }
 
-    /* 패널 헤더 안 바로가기 미니 버튼 */
     .panel-quick-links { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 6px 0; }
     .pq-pill {
         display: inline-block; background: #FFFFFF; color: #3C1E1E !important;
@@ -1909,10 +2022,69 @@ st.markdown(
         padding-right: 1.2rem !important;
         max-width: 1480px !important;
     }
+
+    /* 모바일에서도 입력칸 바로 옆 [시세 조회] 및 필터 헤더 [초기화] 위치 유지 */
     @media (max-width: 768px) {
         .block-container { padding-top: 0.85rem !important; padding-left: 0.65rem !important; padding-right: 0.65rem !important; }
-        div.st-key-panel_top_search { padding: 9px 10px 9px 10px !important; }
-        div.st-key-panel_top_filters { padding: 8px 10px 5px 10px !important; }
+        div.st-key-panel_top_search { padding: 11px 11px 11px 11px !important; }
+        div.st-key-panel_top_filters { padding: 12px 12px 13px 12px !important; }
+
+        div.st-key-row_search_main [data-testid="stHorizontalBlock"] {
+            display: flex !important;
+            flex-direction: row !important;
+            flex-wrap: nowrap !important;
+            align-items: flex-end !important;
+            gap: 8px !important;
+        }
+        div.st-key-row_search_main [data-testid="stHorizontalBlock"] > div:first-child {
+            flex: 1 1 auto !important;
+            min-width: 0 !important;
+            width: auto !important;
+        }
+        div.st-key-row_search_main [data-testid="stHorizontalBlock"] > div:last-child {
+            flex: 0 0 100px !important;
+            min-width: 100px !important;
+            width: 100px !important;
+        }
+        div.st-key-row_search_main button[kind="primary"] {
+            padding: 0 0.55rem !important;
+        }
+        div.st-key-row_search_radius [data-testid="stHorizontalBlock"] > div:last-child {
+            display: none !important;
+        }
+
+        div.st-key-row_flt_head [data-testid="stHorizontalBlock"] {
+            display: flex !important;
+            flex-direction: row !important;
+            flex-wrap: nowrap !important;
+            align-items: center !important;
+            justify-content: space-between !important;
+            gap: 8px !important;
+        }
+        div.st-key-row_flt_head [data-testid="stHorizontalBlock"] > div:first-child {
+            flex: 1 1 auto !important;
+            min-width: 0 !important;
+            width: auto !important;
+        }
+        div.st-key-row_flt_head [data-testid="stHorizontalBlock"] > div:last-child {
+            flex: 0 0 92px !important;
+            min-width: 92px !important;
+            width: 92px !important;
+        }
+
+        div.st-key-panel_top_filters [data-testid="stButtonGroup"] button {
+            padding: 0.35rem 0.78rem !important;
+            min-height: 2.2rem !important;
+        }
+        div.st-key-panel_top_filters [data-testid="stButtonGroup"] button p,
+        div.st-key-panel_top_filters [data-testid="stButtonGroup"] button span {
+            font-size: 0.84rem !important;
+        }
+        div.st-key-box_sale_filter,
+        div.st-key-box_dep_filter {
+            padding: 11px 13px 11px 13px !important;
+        }
+
         .kakao-title-bubble { padding: 10px 14px; font-size: 1.08rem; }
         .lp-step-grid, .lp-benefit-grid, .lp-guide-steps { grid-template-columns: 1fr; }
         .kakao-infra-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -1940,7 +2112,7 @@ st.markdown(
 
 empty_search_clicked = False
 
-# [1. 상단 검색 바]
+# [1. 상단 검색 바] 아파트명 입력칸 바로 옆 [시세 조회] + 바로 밑 [검색 반경 (km)]
 with st.container(key="panel_top_search"):
     st.markdown(
         '<div class="top-search-hdr">'
@@ -1949,30 +2121,58 @@ with st.container(key="panel_top_search"):
         '</div>',
         unsafe_allow_html=True,
     )
-    s_c1, s_c2, s_c3 = st.columns([2.4, 1.35, 0.95], vertical_alignment="bottom")
-    with s_c1:
-        address = st.text_input(
-            "기준 주소 또는 아파트명 입력",
-            placeholder="예: 더샵인천스카이타워1단지, 도화동 1011",
-            key="search_address_input",
-        )
-    with s_c2:
-        radius_km = st.slider("검색 반경 (km)", 1.0, 5.0, 2.0, 0.5)
-    with s_c3:
-        if st.button("🔍 시세 조회", type="primary"):
-            if address and address.strip():
-                st.session_state.searched = True
-            else:
-                st.session_state.searched = False
-                empty_search_clicked = True
+    with st.container(key="row_search_main"):
+        s_c1, s_c2 = st.columns([4.2, 1.1], vertical_alignment="bottom")
+        with s_c1:
+            address = st.text_input(
+                "기준 주소 또는 아파트명 입력",
+                placeholder="예: 더샵인천스카이타워1단지, 도화동 1011",
+                key="search_address_input",
+            )
+        with s_c2:
+            if st.button("🔍 시세 조회", type="primary"):
+                if address and address.strip():
+                    st.session_state.searched = True
+                else:
+                    st.session_state.searched = False
+                    empty_search_clicked = True
 
-# [2. 상단 상시 노출 · 초슬림 필터 바] (접기 제거 → 칩 버튼 + 2열 슬라이더)
+    with st.container(key="row_search_radius"):
+        rad_c1, rad_c2 = st.columns([4.2, 1.1], vertical_alignment="center")
+        with rad_c1:
+            radius_km = st.slider(
+                "📏 검색 반경 (km)",
+                1.0,
+                5.0,
+                2.0,
+                0.5,
+                format="%.1f km",
+            )
+        with rad_c2:
+            st.markdown(
+                f'<div class="radius-chip">반경 {radius_km:g}km 조회</div>',
+                unsafe_allow_html=True,
+            )
+
+# [2. 상단 상시 노출 · 가독성 강화 필터 카드] (라벨·도형 분리 + 가격 슬라이더 독립 카드)
 ver = st.session_state["filter_reset_ver"]
 
 with st.container(key="panel_top_filters"):
-    f_c1, f_c2, f_c3 = st.columns([1.15, 2.35, 0.55], vertical_alignment="bottom")
-    with f_c1:
-        st.markdown('<div class="flt-label">📌 거래 구분</div>', unsafe_allow_html=True)
+    with st.container(key="row_flt_head"):
+        fh_c1, fh_c2 = st.columns([4.2, 1.1], vertical_alignment="center")
+        with fh_c1:
+            flt_hdr_slot = st.empty()
+        with fh_c2:
+            with st.container(key="btn_wrap_reset"):
+                st.button("↺ 초기화", on_click=_reset_all_filters, key="btn_reset_all")
+
+    st.markdown('<hr class="flt-div">', unsafe_allow_html=True)
+
+    # Row 1: 거래 구분 (왼쪽 라벨 / 오른쪽 넉넉한 알약 버튼)
+    ft_c1, ft_c2 = st.columns([0.95, 5.25], vertical_alignment="center")
+    with ft_c1:
+        st.markdown('<div class="flt-row-label">📌 거래 구분</div>', unsafe_allow_html=True)
+    with ft_c2:
         if hasattr(st, "pills"):
             raw_types = st.pills(
                 "거래 구분",
@@ -1995,8 +2195,13 @@ with st.container(key="panel_top_filters"):
                     if t_cols[i].checkbox(t, value=True, key=f"chk_type_{t}_{ver}")
                 ]
 
-    with f_c2:
-        st.markdown('<div class="flt-label">📐 전용 면적</div>', unsafe_allow_html=True)
+    st.markdown('<hr class="flt-div">', unsafe_allow_html=True)
+
+    # Row 2: 전용 면적 (왼쪽 라벨 / 오른쪽 넉넉한 알약 버튼)
+    fa_c1, fa_c2 = st.columns([0.95, 5.25], vertical_alignment="center")
+    with fa_c1:
+        st.markdown('<div class="flt-row-label">📐 전용 면적</div>', unsafe_allow_html=True)
+    with fa_c2:
         if hasattr(st, "pills"):
             raw_areas = st.pills(
                 "전용 면적",
@@ -2019,62 +2224,84 @@ with st.container(key="panel_top_filters"):
                     if a_cols[i].checkbox(a, value=True, key=f"chk_area_{a}_{ver}")
                 ]
 
-    with f_c3:
-        with st.container(key="btn_wrap_reset"):
-            st.button("↺ 초기화", on_click=_reset_all_filters, key="btn_reset_all")
+    st.markdown('<hr class="flt-div">', unsafe_allow_html=True)
 
+    # Row 3: 매매가 / 보증금 독립 서브 카드 (손잡이 최소·최대 라벨 겹침 방지 여백)
     p_c1, p_c2 = st.columns(2, gap="medium")
     with p_c1:
-        sale_header_slot = st.empty()
-        sale_raw = st.select_slider(
-            "매매가 범위",
-            options=SALE_STEPS,
-            value=(SALE_STEPS[0], SALE_STEPS[-1]),
-            format_func=format_price_step,
-            key=f"sale_slider_{ver}",
-            label_visibility="collapsed",
-        )
-        sale_range = normalize_range(sale_raw, SALE_STEPS)
-        sale_cur_text = format_range_label("매매가", sale_range, SALE_STEPS).replace("매매가 ", "")
-        sale_header_slot.markdown(
-            f'<div class="flt-price-hdr"><span>💰 매매가</span><span class="flt-price-val">{html.escape(sale_cur_text)}</span></div>',
-            unsafe_allow_html=True,
-        )
-        st.markdown(
-            '<div class="flt-ticks"><span>최소</span><span>2.5억</span><span>5억</span><span>9억</span><span>최대</span></div>',
-            unsafe_allow_html=True,
-        )
+        with st.container(key="box_sale_filter"):
+            sale_header_slot = st.empty()
+            sale_raw = st.select_slider(
+                "매매가 범위",
+                options=SALE_STEPS,
+                value=(SALE_STEPS[0], SALE_STEPS[-1]),
+                format_func=format_price_step,
+                key=f"sale_slider_{ver}",
+                label_visibility="collapsed",
+            )
+            sale_range = normalize_range(sale_raw, SALE_STEPS)
+            sale_is_filtered = sale_range != (SALE_STEPS[0], SALE_STEPS[-1])
+            sale_cur_text = format_range_label("매매가", sale_range, SALE_STEPS).replace("매매가 ", "")
+            sale_cls = "flt-price-badge is-filtered" if sale_is_filtered else "flt-price-badge"
+            sale_header_slot.markdown(
+                f'<div class="flt-price-hdr"><span>💰 매매가</span>'
+                f'<span class="{sale_cls}">{html.escape(sale_cur_text)}</span></div>',
+                unsafe_allow_html=True,
+            )
+            st.markdown(
+                '<div class="flt-ticks"><span>최소</span><span>2.5억</span><span>5억</span><span>9억</span><span>최대</span></div>',
+                unsafe_allow_html=True,
+            )
 
     with p_c2:
-        dep_header_slot = st.empty()
-        dep_raw = st.select_slider(
-            "보증금 범위",
-            options=DEPOSIT_STEPS,
-            value=(DEPOSIT_STEPS[0], DEPOSIT_STEPS[-1]),
-            format_func=format_price_step,
-            key=f"dep_slider_{ver}",
-            label_visibility="collapsed",
-        )
-        dep_range = normalize_range(dep_raw, DEPOSIT_STEPS)
-        dep_cur_text = format_range_label("보증금", dep_range, DEPOSIT_STEPS).replace("보증금 ", "")
-        dep_header_slot.markdown(
-            f'<div class="flt-price-hdr"><span>🔑 보증금 (전·월세)</span><span class="flt-price-val">{html.escape(dep_cur_text)}</span></div>',
-            unsafe_allow_html=True,
-        )
-        st.markdown(
-            '<div class="flt-ticks"><span>최소</span><span>7천만</span><span>3억</span><span>7억</span><span>최대</span></div>',
-            unsafe_allow_html=True,
-        )
+        with st.container(key="box_dep_filter"):
+            dep_header_slot = st.empty()
+            dep_raw = st.select_slider(
+                "보증금 범위",
+                options=DEPOSIT_STEPS,
+                value=(DEPOSIT_STEPS[0], DEPOSIT_STEPS[-1]),
+                format_func=format_price_step,
+                key=f"dep_slider_{ver}",
+                label_visibility="collapsed",
+            )
+            dep_range = normalize_range(dep_raw, DEPOSIT_STEPS)
+            dep_is_filtered = dep_range != (DEPOSIT_STEPS[0], DEPOSIT_STEPS[-1])
+            dep_cur_text = format_range_label("보증금", dep_range, DEPOSIT_STEPS).replace("보증금 ", "")
+            dep_cls = "flt-price-badge is-filtered" if dep_is_filtered else "flt-price-badge"
+            dep_header_slot.markdown(
+                f'<div class="flt-price-hdr"><span>🔑 보증금 (전·월세)</span>'
+                f'<span class="{dep_cls}">{html.escape(dep_cur_text)}</span></div>',
+                unsafe_allow_html=True,
+            )
+            st.markdown(
+                '<div class="flt-ticks"><span>최소</span><span>7천만</span><span>3억</span><span>7억</span><span>최대</span></div>',
+                unsafe_allow_html=True,
+            )
 
 sale_badge = format_range_label("매매가", sale_range, SALE_STEPS)
 dep_badge = format_range_label("보증금", dep_range, DEPOSIT_STEPS)
-price_filter_changed = (
-    sale_range != (SALE_STEPS[0], SALE_STEPS[-1])
-    or dep_range != (DEPOSIT_STEPS[0], DEPOSIT_STEPS[-1])
-)
+price_filter_changed = sale_is_filtered or dep_is_filtered
 type_changed = len(active_types) != len(TRADE_TYPES)
 area_changed = len(active_areas) != len(AREA_GROUPS)
 other_filter_changed = type_changed or area_changed
+
+changed_cnt = sum([type_changed, area_changed, sale_is_filtered, dep_is_filtered])
+if changed_cnt > 0:
+    flt_hdr_slot.markdown(
+        f'<div class="flt-head-wrap">'
+        f'<span class="flt-head-title">🎛️ 조건 필터</span>'
+        f'<span class="flt-head-status is-active">필터 {changed_cnt}개 적용 중</span>'
+        f'</div>',
+        unsafe_allow_html=True,
+    )
+else:
+    flt_hdr_slot.markdown(
+        '<div class="flt-head-wrap">'
+        '<span class="flt-head-title">🎛️ 조건 필터</span>'
+        '<span class="flt-head-status">전체 조건 표시 중 · 버튼을 눌러 켜고 끌 수 있어요</span>'
+        '</div>',
+        unsafe_allow_html=True,
+    )
 
 if st.session_state.searched and address and address.strip():
     coord = geocode_address(address.strip())
@@ -2242,7 +2469,7 @@ if st.session_state.searched and address and address.strip():
     selected_apt_name = None
     empty_filter_msg = (
         f"현재 조건({sale_badge} · {dep_badge})에 맞는 거래가 없어요. "
-        "상단 필터 바의 [↺ 초기화]를 누르거나 조건을 넓혀 보세요."
+        "상단 조건 필터의 [↺ 초기화]를 누르거나 조건을 넓혀 보세요."
     )
 
     t_naver_search = make_naver_search_url(target_name)
@@ -2507,7 +2734,7 @@ else:
             f'{badges_html}'
             f'<div class="lp-guide-desc">{g_desc}</div>'
             f'<div class="lp-guide-steps">'
-            f'<div class="lp-guide-step"><b>방법 1 · 직접 검색</b><br/>바로 위 <b>[기준 주소 또는 아파트명 입력]</b> 칸에 단지명(예: 더샵인천스카이타워1단지)을 적은 뒤 <b>[🔍 시세 조회]</b> 버튼을 눌러주세요.</div>'
+            f'<div class="lp-guide-step"><b>방법 1 · 직접 검색</b><br/>바로 위 <b>[기준 주소 또는 아파트명 입력]</b> 칸에 단지명(예: 더샵인천스카이타워1단지)을 적은 뒤 옆의 <b>[🔍 시세 조회]</b> 버튼을 눌러주세요.</div>'
             f'<div class="lp-guide-step"><b>방법 2 · 1초 체험 (더 빠른 방법)</b><br/>바로 아래 <b>[⚡ 매매·전세·월세 풍부 단지 버튼]</b>을 누르면 입력 없이 설정하신 조건으로 즉시 조회됩니다!</div>'
             f'</div>'
             f'</div>',
@@ -2520,7 +2747,7 @@ else:
             '<div class="lp-hero-title">집 사기 전, <span class="lp-hero-hl">호가만 믿고 계약</span>하실 건가요?</div>'
             '<div class="lp-hero-sub">실제 찍힌 <b>국토부 실거래가</b>부터 옆 단지 비교, <b>역·초중고·마트 입지 지도</b>, 전세가율·객관 체크포인트까지!<br/>'
             '여러 사이트를 떠돌 필요 없이 <b>딱 3초 만에 한 화면</b>에서 비교해 보세요.</div>'
-            '<div class="lp-cta-hint">☝️ 위 검색창에 궁금한 아파트명을 입력하고 [시세 조회]를 누르거나, 아래 추천 단지를 눌러 바로 체험해 보세요!</div>'
+            '<div class="lp-cta-hint">☝️ 위 검색창에 궁금한 아파트명을 입력하고 옆 [시세 조회]를 누르거나, 아래 추천 단지를 눌러 바로 체험해 보세요!</div>'
             '</div>',
             unsafe_allow_html=True,
         )
@@ -2567,7 +2794,7 @@ else:
         '<div class="lp-step-card">'
         '<div class="lp-step-num">STEP 01</div>'
         '<div class="lp-step-title">🏠 단지명·주소 입력</div>'
-        '<div class="lp-step-desc">상단 검색창에 아파트 이름이나 도로명·지번 주소를 넣고 반경(1~5km)을 고른 뒤 <b>[시세 조회]</b>를 누르세요.</div>'
+        '<div class="lp-step-desc">상단 검색창에 아파트 이름이나 주소를 넣고 바로 옆 <b>[시세 조회]</b>를 누르세요. 반경(1~5km)은 입력칸 아래에서 조절합니다.</div>'
         '</div>'
         '<div class="lp-step-card">'
         '<div class="lp-step-num">STEP 02</div>'

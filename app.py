@@ -1,4 +1,5 @@
 import html
+import json
 import math
 import os
 import re
@@ -9,6 +10,7 @@ import folium
 import pandas as pd
 import requests
 import streamlit as st
+import streamlit.components.v1 as components
 from dotenv import load_dotenv
 from streamlit_folium import st_folium
 
@@ -33,6 +35,7 @@ AREA_GROUPS = [
 
 INFRA_COLORS = {
     "subway": "#1D4ED8",
+    "school": "#15803D",
     "elem": "#16A34A",
     "mid": "#0D9488",
     "high": "#047857",
@@ -65,7 +68,7 @@ def normalize_name(name: str) -> str:
 
 
 def clean_search_keyword(name: str) -> str:
-    """뉴스·외부 검색용 단지명에서 끝부분 '아파트' 문구만 가볍게 정리"""
+    """뉴스·외부 검색·지도 배지용 단지명에서 끝부분 '아파트' 문구만 가볍게 정리"""
     s = re.sub(r"\s*아파트$", "", str(name or "").strip()).strip()
     return s or str(name or "").strip()
 
@@ -154,7 +157,6 @@ def geocode_address(query: str):
         return None
     headers = {"Authorization": f"KakaoAK {KAKAO_REST_KEY}"}
 
-    # 1) 도로명·지번 주소 검색 시도
     addr_url = "https://dapi.kakao.com/v2/local/search/address.json"
     res = requests.get(addr_url, headers=headers, params={"query": query}, timeout=5)
     if res.status_code == 200:
@@ -163,7 +165,6 @@ def geocode_address(query: str):
             name = docs[0].get("address_name", query)
             return float(docs[0]["y"]), float(docs[0]["x"]), name, name, True
 
-    # 2) 실패 시 아파트명·건물명 등 키워드 검색 시도
     kw_url = "https://dapi.kakao.com/v2/local/search/keyword.json"
     res = requests.get(kw_url, headers=headers, params={"query": query}, timeout=5)
     if res.status_code == 200:
@@ -223,7 +224,6 @@ def _fetch_kakao_category_cached(code: str, lon: float, lat: float, radius: int,
 
 
 def _parse_kakao_docs(data: dict):
-    """카카오 카테고리 응답을 지도 표기에 쓸 리스트 형태로 변환"""
     if not data:
         return 0, []
     docs = data.get("documents", [])
@@ -239,18 +239,16 @@ def _parse_kakao_docs(data: dict):
             dist_m = int(round(float(d.get("distance") or 0)))
         except (ValueError, TypeError):
             dist_m = 0
-        cat_name = str(d.get("category_name", ""))
-        place_name = str(d.get("place_name", "-"))
         items.append(
             {
-                "name": place_name,
+                "name": str(d.get("place_name", "-")),
                 "lat": lat,
                 "lon": lon,
                 "dist_m": dist_m,
                 "walk_min": estimate_walk_min(dist_m),
                 "addr": str(d.get("road_address_name") or d.get("address_name") or ""),
                 "phone": str(d.get("phone") or ""),
-                "cat_name": cat_name,
+                "cat_name": str(d.get("category_name", "")),
                 "place_url": str(d.get("place_url") or ""),
             }
         )
@@ -292,7 +290,6 @@ def get_living_infra(lat: float, lon: float) -> dict:
         infra["error"] = "KAKAO_REST_KEY가 설정되어 있지 않아 입지 정보를 불러오지 못했습니다."
         return infra
 
-    # 모든 카테고리를 동일한 7회 호출(최대 size=15)로 받아와 추가 API 쿼터 없이 지도 핀 표시
     specs = [
         ("SW8", 2000, 5),
         ("SC4", 1000, 15),
@@ -410,13 +407,15 @@ def _make_infra_popup_html(cat_label: str, item: dict, color: str) -> str:
     return "".join(lines)
 
 
-def _add_outward_label(fg, item: dict, color: str, text: str, side: str, shift_y: int = 0):
-    """핀의 좌/우 바깥쪽으로 깔끔한 설명 말풍선을 배치 (클릭 방해 방지)"""
+def _add_positioned_label(fg, item: dict, color: str, text: str, side: str, shift_y: int = 0):
+    """핀 바깥쪽(좌/우/하단)에 겹침을 줄인 설명 말풍선 배치"""
     safe_text = html.escape(text)
-    if side == "right":
-        pos_css = f"left:10px;top:{shift_y}px;transform:translateY(-50%);"
+    if side == "below":
+        pos_css = f"left:0;top:{22 + shift_y}px;transform:translateX(-50%);"
+    elif side == "right":
+        pos_css = f"left:12px;top:{shift_y}px;transform:translateY(-50%);"
     else:
-        pos_css = f"right:10px;top:{shift_y}px;transform:translateY(-50%);"
+        pos_css = f"right:12px;top:{shift_y}px;transform:translateY(-50%);"
 
     label_html = (
         '<div style="position:relative;width:0;height:0;pointer-events:none;">'
@@ -438,8 +437,53 @@ def _add_outward_label(fg, item: dict, color: str, text: str, side: str, shift_y
     ).add_to(fg)
 
 
-def build_living_infra_map(center_lat: float, center_lon: float, target_name: str, infra: dict):
-    """카드를 보지 않고도 지도만으로 입지 파악이 가능하도록 라벨·동심원·연결선을 포함한 시각화 지도 생성"""
+def _place_smart_labels(fg, entries: list, center_lat: float, center_lon: float):
+    """entries: list of (item, color, emoji, show_walk) — 중심 배지·서로 겹침 회피 배치"""
+    placed = []
+    for item, color, emoji, show_walk in entries:
+        dist_m = item.get("dist_m", 999)
+        if dist_m <= 180:
+            side = "below"
+            shift_y = 0
+        else:
+            side = "right" if item["lon"] >= center_lon else "left"
+            shift_y = 0
+            # 상단 중앙의 노란 검색 단지 배지와 가까우면 아래로 살짝 이동
+            if -0.0005 <= (item["lat"] - center_lat) <= 0.0020 and abs(item["lon"] - center_lon) <= 0.0032:
+                shift_y = 22
+
+        for p_lat, p_lon, p_side, p_shift in placed:
+            if side == "below" and p_side == "below":
+                shift_y = max(shift_y, p_shift + 24)
+            elif p_side == side and abs(item["lat"] - p_lat) < 0.0014 and abs(item["lon"] - p_lon) < 0.0040:
+                shift_y = max(shift_y, p_shift + 24)
+
+        placed.append((item["lat"], item["lon"], side, shift_y))
+        short_nm = shorten_map_label(item["name"], max_len=13)
+        if show_walk:
+            lbl_text = f"{emoji} {short_nm} · {item['dist_m']}m (약{item['walk_min']}분)"
+        else:
+            lbl_text = f"{emoji} {short_nm} · {item['dist_m']}m"
+        _add_positioned_label(fg, item, color, lbl_text, side, shift_y)
+
+
+def _legend_count_text(label: str, shown: int, total: int) -> str:
+    if total > shown:
+        return f"{label} ({shown}/{total})"
+    return f"{label} ({total})"
+
+
+def build_interactive_infra_html(
+    center_lat: float,
+    center_lon: float,
+    target_name: str,
+    search_keyword: str,
+    infra: dict,
+    sub_brief: str,
+    sc_brief: str,
+    mart_brief: str,
+) -> str:
+    """상단 클릭 필터 버튼 바 + 하단 Folium 지도를 한 프레임에 묶어 즉시 필터링(새로고침 없음)"""
     sub = infra.get("subway")
     zoom_level = 15 if (sub is None or sub["dist_m"] <= 950) else 14
 
@@ -449,7 +493,6 @@ def build_living_infra_map(center_lat: float, center_lon: float, target_name: st
         tiles=None,
         scrollWheelZoom=False,
     )
-    # 마커·라벨 가독성을 위해 밝은 일반지도를 기본으로 설정
     folium.TileLayer(
         tiles="OpenStreetMap",
         name="일반지도 (입지 확인용)",
@@ -466,14 +509,19 @@ def build_living_infra_map(center_lat: float, center_lon: float, target_name: st
         show=False,
     ).add_to(m)
 
-    # 1) 거리 동심원 (500m / 1km / 1.5km) + 원 위 거리 표기
-    fg_rings = folium.FeatureGroup(name="📏 반경 동심원 (500m·1km·1.5km)", show=True)
-    ring_specs = [
+    # 학교 세부 분류 리스트
+    elem_items = [x for x in infra["schools"] if x.get("school_type") == "초"]
+    mid_items = [x for x in infra["schools"] if x.get("school_type") == "중"]
+    high_items = [x for x in infra["schools"] if x.get("school_type") == "고"]
+    etc_items = [x for x in infra["schools"] if x.get("school_type") not in ("초", "중", "고")]
+
+    # 1) 반경 동심원 (모든 필터에서 거리 기준선으로 유지)
+    fg_rings = folium.FeatureGroup(name="📏 반경 동심원 (500m·1km·1.5km)", show=True, control=True)
+    for r_m, r_color, r_label in [
         (500, "#0284C7", "500m (도보 ~9분)"),
         (1000, "#16A34A", "1km (도보 ~19분)"),
         (1500, "#EA580C", "1.5km"),
-    ]
-    for r_m, r_color, r_label in ring_specs:
+    ]:
         folium.Circle(
             location=[center_lat, center_lon],
             radius=r_m,
@@ -501,42 +549,64 @@ def build_living_infra_map(center_lat: float, center_lon: float, target_name: st
                 ),
             ),
         ).add_to(fg_rings)
-    fg_rings.add_to(m)
 
-    # 2) 카테고리별 레이어 그룹 (우측 상단 LayerControl에서 개별 켜기/끄기)
-    fg_links = folium.FeatureGroup(name="🔗 핵심 거점 직선 연결선", show=True)
-    fg_subway = folium.FeatureGroup(
-        name=f"🚇 지하철역 ({len(infra['subways'])}곳)", show=True
+    # 2) 연결선 레이어 (항목별 분리, LayerControl에는 숨김)
+    fg_link_subway = folium.FeatureGroup(name="link_subway", show=True, control=False)
+    fg_link_elem = folium.FeatureGroup(name="link_elem", show=True, control=False)
+    fg_link_mid = folium.FeatureGroup(name="link_mid", show=False, control=False)
+    fg_link_high = folium.FeatureGroup(name="link_high", show=False, control=False)
+    fg_link_mart = folium.FeatureGroup(name="link_mart", show=True, control=False)
+
+    for fg_ln, item, ln_color, ln_label in [
+        (fg_link_subway, infra.get("subway"), INFRA_COLORS["subway"], "지하철"),
+        (fg_link_elem, infra.get("nearest_elem"), INFRA_COLORS["elem"], "최단 초등학교"),
+        (fg_link_mid, infra.get("nearest_mid"), INFRA_COLORS["mid"], "최단 중학교"),
+        (fg_link_high, infra.get("nearest_high"), INFRA_COLORS["high"], "최단 고등학교"),
+        (fg_link_mart, infra.get("nearest_mart"), INFRA_COLORS["mart"], "최단 대형마트"),
+    ]:
+        if item:
+            folium.PolyLine(
+                locations=[[center_lat, center_lon], [item["lat"], item["lon"]]],
+                color=ln_color,
+                weight=2.6,
+                opacity=0.82,
+                dash_array="6, 6",
+                tooltip=f"{ln_label} 직선 {item['dist_m']}m (도보 약 {item['walk_min']}분 추정)",
+            ).add_to(fg_ln)
+
+    # 3) 카테고리별 마커 레이어 (초·중·고 개별 분리)
+    fg_subway = folium.FeatureGroup(name=f"🚇 지하철역 ({len(infra['subways'])}곳)", show=True, control=True)
+    fg_elem = folium.FeatureGroup(name=f"🟢 초등학교 ({len(elem_items)}곳)", show=True, control=True)
+    fg_mid = folium.FeatureGroup(name=f"🩵 중학교 ({len(mid_items)}곳)", show=True, control=True)
+    fg_high = folium.FeatureGroup(name=f"🌲 고등학교 ({len(high_items)}곳)", show=True, control=True)
+    fg_school_etc = folium.FeatureGroup(
+        name=f"🏫 기타 학교 ({len(etc_items)}곳)",
+        show=True,
+        control=len(etc_items) > 0,
     )
-    fg_school = folium.FeatureGroup(
-        name=f"🏫 학교 ({len(infra['schools'])}곳)", show=True
-    )
-    fg_mart = folium.FeatureGroup(
-        name=f"🛒 대형마트 ({len(infra['marts'])}곳)", show=True
-    )
+    fg_mart = folium.FeatureGroup(name=f"🛒 대형마트 ({len(infra['marts'])}곳)", show=True, control=True)
     fg_academy = folium.FeatureGroup(
-        name=f"📚 학원 ({len(infra['academies'])}/{infra['academy_cnt']}곳)", show=True
+        name=f"📚 학원 ({len(infra['academies'])}/{infra['academy_cnt']}곳)", show=True, control=True
     )
     fg_conv = folium.FeatureGroup(
-        name=f"🏪 편의점 ({len(infra['convs'])}/{infra['conv_cnt']}곳)", show=True
+        name=f"🏪 편의점 ({len(infra['convs'])}/{infra['conv_cnt']}곳)", show=True, control=True
     )
     fg_hospital = folium.FeatureGroup(
-        name=f"🏥 병원 ({len(infra['hospitals'])}/{infra['hospital_cnt']}곳)", show=True
+        name=f"🏥 병원 ({len(infra['hospitals'])}/{infra['hospital_cnt']}곳)", show=True, control=True
     )
     fg_pharmacy = folium.FeatureGroup(
-        name=f"💊 약국 ({len(infra['pharmacies'])}/{infra['pharmacy_cnt']}곳)", show=True
+        name=f"💊 약국 ({len(infra['pharmacies'])}/{infra['pharmacy_cnt']}곳)", show=True, control=True
     )
 
-    # 보조 시설 핀 추가 (하단 레이어부터 그려 핵심 핀이 위로 오도록 배치)
     for item in infra["academies"]:
         folium.CircleMarker(
             [item["lat"], item["lon"]],
-            radius=5,
+            radius=5.2,
             color="#FFFFFF",
-            weight=1.2,
+            weight=1.3,
             fill=True,
             fill_color=INFRA_COLORS["academy"],
-            fill_opacity=0.82,
+            fill_opacity=0.85,
             tooltip=f"📚 학원 · {item['name']} ({item['dist_m']}m)",
             popup=folium.Popup(_make_infra_popup_html("학원 (1km)", item, INFRA_COLORS["academy"]), max_width=260),
         ).add_to(fg_academy)
@@ -544,12 +614,12 @@ def build_living_infra_map(center_lat: float, center_lon: float, target_name: st
     for item in infra["convs"]:
         folium.CircleMarker(
             [item["lat"], item["lon"]],
-            radius=4.5,
+            radius=5,
             color="#FFFFFF",
-            weight=1.2,
+            weight=1.3,
             fill=True,
             fill_color=INFRA_COLORS["conv"],
-            fill_opacity=0.85,
+            fill_opacity=0.88,
             tooltip=f"🏪 편의점 · {item['name']} ({item['dist_m']}m)",
             popup=folium.Popup(_make_infra_popup_html("편의점 (500m)", item, INFRA_COLORS["conv"]), max_width=260),
         ).add_to(fg_conv)
@@ -557,12 +627,12 @@ def build_living_infra_map(center_lat: float, center_lon: float, target_name: st
     for item in infra["hospitals"]:
         folium.CircleMarker(
             [item["lat"], item["lon"]],
-            radius=5,
+            radius=5.2,
             color="#FFFFFF",
-            weight=1.2,
+            weight=1.3,
             fill=True,
             fill_color=INFRA_COLORS["hospital"],
-            fill_opacity=0.82,
+            fill_opacity=0.85,
             tooltip=f"🏥 병원 · {item['name']} ({item['dist_m']}m)",
             popup=folium.Popup(_make_infra_popup_html("병원 (1km)", item, INFRA_COLORS["hospital"]), max_width=260),
         ).add_to(fg_hospital)
@@ -570,21 +640,20 @@ def build_living_infra_map(center_lat: float, center_lon: float, target_name: st
     for item in infra["pharmacies"]:
         folium.CircleMarker(
             [item["lat"], item["lon"]],
-            radius=4.5,
+            radius=5,
             color="#FFFFFF",
-            weight=1.2,
+            weight=1.3,
             fill=True,
             fill_color=INFRA_COLORS["pharmacy"],
-            fill_opacity=0.85,
+            fill_opacity=0.88,
             tooltip=f"💊 약국 · {item['name']} ({item['dist_m']}m)",
             popup=folium.Popup(_make_infra_popup_html("약국 (500m)", item, INFRA_COLORS["pharmacy"]), max_width=260),
         ).add_to(fg_pharmacy)
 
-    # 대형마트 핀
     for item in infra["marts"]:
         folium.CircleMarker(
             [item["lat"], item["lon"]],
-            radius=7,
+            radius=7.5,
             color="#FFFFFF",
             weight=2,
             fill=True,
@@ -594,34 +663,29 @@ def build_living_infra_map(center_lat: float, center_lon: float, target_name: st
             popup=folium.Popup(_make_infra_popup_html("대형마트 (1.5km)", item, INFRA_COLORS["mart"]), max_width=260),
         ).add_to(fg_mart)
 
-    # 학교 핀 (초·중·고 색상 구분)
-    for item in infra["schools"]:
-        st_type = item.get("school_type", "기타")
-        if st_type == "초":
-            sc_color, sc_label = INFRA_COLORS["elem"], "초등학교"
-        elif st_type == "중":
-            sc_color, sc_label = INFRA_COLORS["mid"], "중학교"
-        elif st_type == "고":
-            sc_color, sc_label = INFRA_COLORS["high"], "고등학교"
-        else:
-            sc_color, sc_label = INFRA_COLORS["school_etc"], "학교"
-        folium.CircleMarker(
-            [item["lat"], item["lon"]],
-            radius=7,
-            color="#FFFFFF",
-            weight=2,
-            fill=True,
-            fill_color=sc_color,
-            fill_opacity=0.95,
-            tooltip=f"🏫 {sc_label} · {item['name']} ({item['dist_m']}m)",
-            popup=folium.Popup(_make_infra_popup_html(sc_label, item, sc_color), max_width=260),
-        ).add_to(fg_school)
+    for fg_sc, sc_list, sc_color, sc_label in [
+        (fg_elem, elem_items, INFRA_COLORS["elem"], "초등학교"),
+        (fg_mid, mid_items, INFRA_COLORS["mid"], "중학교"),
+        (fg_high, high_items, INFRA_COLORS["high"], "고등학교"),
+        (fg_school_etc, etc_items, INFRA_COLORS["school_etc"], "학교"),
+    ]:
+        for item in sc_list:
+            folium.CircleMarker(
+                [item["lat"], item["lon"]],
+                radius=7.5,
+                color="#FFFFFF",
+                weight=2,
+                fill=True,
+                fill_color=sc_color,
+                fill_opacity=0.95,
+                tooltip=f"🏫 {sc_label} · {item['name']} ({item['dist_m']}m)",
+                popup=folium.Popup(_make_infra_popup_html(sc_label, item, sc_color), max_width=260),
+            ).add_to(fg_sc)
 
-    # 지하철역 핀
     for item in infra["subways"]:
         folium.CircleMarker(
             [item["lat"], item["lon"]],
-            radius=8,
+            radius=8.5,
             color="#FFFFFF",
             weight=2.2,
             fill=True,
@@ -631,68 +695,127 @@ def build_living_infra_map(center_lat: float, center_lon: float, target_name: st
             popup=folium.Popup(_make_infra_popup_html("지하철역 (2km)", item, INFRA_COLORS["subway"]), max_width=260),
         ).add_to(fg_subway)
 
-    # 핵심 거점 직선 연결선 (지하철 · 최단 초교 · 최단 마트)
-    link_targets = [
-        (infra.get("subway"), INFRA_COLORS["subway"], "지하철"),
-        (infra.get("nearest_elem"), INFRA_COLORS["elem"], "최단 초등학교"),
-        (infra.get("nearest_mart"), INFRA_COLORS["mart"], "최단 대형마트"),
-    ]
-    for item, l_color, l_label in link_targets:
-        if item:
-            folium.PolyLine(
-                locations=[[center_lat, center_lon], [item["lat"], item["lon"]]],
-                color=l_color,
-                weight=2.6,
-                opacity=0.82,
-                dash_array="6, 6",
-                tooltip=f"{l_label} 직선 {item['dist_m']}m (도보 약 {item['walk_min']}분 추정)",
-            ).add_to(fg_links)
-
-    # 핵심 거점 상시 설명 라벨 (서로 겹치지 않도록 좌/우 분리 및 미세 간격 보정)
-    key_pois = []
+    # 4) 상시 라벨 레이어: 전체 보기용 핵심 라벨 vs 단일 항목 선택 시 상세 라벨
+    fg_core_labels = folium.FeatureGroup(name="lbl_core", show=True, control=False)
+    core_entries = []
     if infra.get("subway"):
-        key_pois.append((infra["subway"], INFRA_COLORS["subway"], "🚇", fg_subway, True))
+        core_entries.append((infra["subway"], INFRA_COLORS["subway"], "🚇", True))
     if infra.get("nearest_elem"):
-        key_pois.append((infra["nearest_elem"], INFRA_COLORS["elem"], "🏫", fg_school, True))
+        core_entries.append((infra["nearest_elem"], INFRA_COLORS["elem"], "🏫", True))
     if infra.get("nearest_mid"):
-        key_pois.append((infra["nearest_mid"], INFRA_COLORS["mid"], "🏫", fg_school, False))
+        core_entries.append((infra["nearest_mid"], INFRA_COLORS["mid"], "🏫", False))
     if infra.get("nearest_high"):
-        key_pois.append((infra["nearest_high"], INFRA_COLORS["high"], "🏫", fg_school, False))
+        core_entries.append((infra["nearest_high"], INFRA_COLORS["high"], "🏫", False))
     if infra.get("nearest_mart"):
-        key_pois.append((infra["nearest_mart"], INFRA_COLORS["mart"], "🛒", fg_mart, True))
+        core_entries.append((infra["nearest_mart"], INFRA_COLORS["mart"], "🛒", True))
+    _place_smart_labels(fg_core_labels, core_entries, center_lat, center_lon)
 
-    placed_labels = []
-    for item, color, emoji, fg_target, show_walk in key_pois:
-        side = "right" if item["lon"] >= center_lon else "left"
-        shift_y = 0
-        # 검색 단지 중앙 라벨 바로 위/근처에 걸릴 때 아래쪽으로 살짝 이동
-        if abs(item["lat"] - center_lat) < 0.0009 and abs(item["lon"] - center_lon) < 0.0014:
-            shift_y = 20
-        for p_lat, p_lon, p_side, p_shift in placed_labels:
-            if p_side == side and abs(item["lat"] - p_lat) < 0.0013 and abs(item["lon"] - p_lon) < 0.0032:
-                shift_y = max(shift_y, p_shift + 25)
-        placed_labels.append((item["lat"], item["lon"], side, shift_y))
+    fg_lbl_subway = folium.FeatureGroup(name="lbl_subway", show=False, control=False)
+    _place_smart_labels(
+        fg_lbl_subway,
+        [(x, INFRA_COLORS["subway"], "🚇", True) for x in infra["subways"]],
+        center_lat,
+        center_lon,
+    )
 
-        short_nm = shorten_map_label(item["name"], max_len=13)
-        if show_walk:
-            lbl_text = f"{emoji} {short_nm} · {item['dist_m']}m (약{item['walk_min']}분)"
-        else:
-            lbl_text = f"{emoji} {short_nm} · {item['dist_m']}m"
-        _add_outward_label(fg_target, item, color, lbl_text, side, shift_y)
+    fg_lbl_elem = folium.FeatureGroup(name="lbl_elem", show=False, control=False)
+    _place_smart_labels(
+        fg_lbl_elem,
+        [(x, INFRA_COLORS["elem"], "🏫", True) for x in elem_items],
+        center_lat,
+        center_lon,
+    )
 
-    # 레이어 추가 순서 (아래 → 위)
-    for fg in [fg_links, fg_academy, fg_conv, fg_hospital, fg_pharmacy, fg_mart, fg_school, fg_subway]:
+    fg_lbl_mid = folium.FeatureGroup(name="lbl_mid", show=False, control=False)
+    _place_smart_labels(
+        fg_lbl_mid,
+        [(x, INFRA_COLORS["mid"], "🏫", True) for x in mid_items],
+        center_lat,
+        center_lon,
+    )
+
+    fg_lbl_high = folium.FeatureGroup(name="lbl_high", show=False, control=False)
+    _place_smart_labels(
+        fg_lbl_high,
+        [(x, INFRA_COLORS["high"], "🏫", True) for x in high_items],
+        center_lat,
+        center_lon,
+    )
+
+    fg_lbl_school_etc = folium.FeatureGroup(name="lbl_school_etc", show=False, control=False)
+    _place_smart_labels(
+        fg_lbl_school_etc,
+        [(x, INFRA_COLORS["school_etc"], "🏫", False) for x in etc_items],
+        center_lat,
+        center_lon,
+    )
+
+    fg_lbl_mart = folium.FeatureGroup(name="lbl_mart", show=False, control=False)
+    _place_smart_labels(
+        fg_lbl_mart,
+        [(x, INFRA_COLORS["mart"], "🛒", True) for x in infra["marts"]],
+        center_lat,
+        center_lon,
+    )
+
+    # 밀집 시설은 개별 필터 시 가까운 상위 5곳 라벨만 상시 표시 (나머지는 핀 클릭/호버)
+    fg_lbl_academy = folium.FeatureGroup(name="lbl_academy", show=False, control=False)
+    _place_smart_labels(
+        fg_lbl_academy,
+        [(x, INFRA_COLORS["academy"], "📚", False) for x in infra["academies"][:5]],
+        center_lat,
+        center_lon,
+    )
+
+    fg_lbl_conv = folium.FeatureGroup(name="lbl_conv", show=False, control=False)
+    _place_smart_labels(
+        fg_lbl_conv,
+        [(x, INFRA_COLORS["conv"], "🏪", True) for x in infra["convs"][:5]],
+        center_lat,
+        center_lon,
+    )
+
+    fg_lbl_hospital = folium.FeatureGroup(name="lbl_hospital", show=False, control=False)
+    _place_smart_labels(
+        fg_lbl_hospital,
+        [(x, INFRA_COLORS["hospital"], "🏥", False) for x in infra["hospitals"][:5]],
+        center_lat,
+        center_lon,
+    )
+
+    fg_lbl_pharmacy = folium.FeatureGroup(name="lbl_pharmacy", show=False, control=False)
+    _place_smart_labels(
+        fg_lbl_pharmacy,
+        [(x, INFRA_COLORS["pharmacy"], "💊", True) for x in infra["pharmacies"][:5]],
+        center_lat,
+        center_lon,
+    )
+
+    # 레이어 추가 (아래 → 위)
+    ordered_fgs = [
+        fg_rings,
+        fg_link_subway, fg_link_elem, fg_link_mid, fg_link_high, fg_link_mart,
+        fg_academy, fg_conv, fg_hospital, fg_pharmacy,
+        fg_mart, fg_school_etc, fg_high, fg_mid, fg_elem, fg_subway,
+        fg_core_labels,
+        fg_lbl_academy, fg_lbl_conv, fg_lbl_hospital, fg_lbl_pharmacy,
+        fg_lbl_mart, fg_lbl_school_etc, fg_lbl_high, fg_lbl_mid, fg_lbl_elem, fg_lbl_subway,
+    ]
+    for fg in ordered_fgs:
         fg.add_to(m)
 
-    # 중심 검색 아파트 표시 (항상 맨 위 노출, 라벨은 별표 위쪽 중앙 고정)
+    # 기준 검색 아파트 (항상 고정 노출, 최상단 z-index)
     folium.Marker(
         [center_lat, center_lon],
         tooltip=f"[검색 단지] {target_name}",
         icon=folium.Icon(color="red", icon="star", prefix="fa"),
+        z_index_offset=1000,
     ).add_to(m)
-    safe_target = html.escape(shorten_map_label(target_name, max_len=18))
+    clean_center_name = shorten_map_label(clean_search_keyword(target_name), max_len=16)
+    safe_target = html.escape(clean_center_name)
     folium.Marker(
         [center_lat, center_lon],
+        z_index_offset=1100,
         icon=folium.DivIcon(
             icon_size=(0, 0),
             icon_anchor=(0, 0),
@@ -710,7 +833,362 @@ def build_living_infra_map(center_lat: float, center_lon: float, target_name: st
     ).add_to(m)
 
     folium.LayerControl(position="topright", collapsed=True).add_to(m)
-    return m
+
+    # 필터 키 → JS 레이어 변수명 매핑
+    filter_map = {
+        "all": [
+            fg_rings.get_name(),
+            fg_link_subway.get_name(), fg_link_elem.get_name(), fg_link_mart.get_name(),
+            fg_academy.get_name(), fg_conv.get_name(), fg_hospital.get_name(), fg_pharmacy.get_name(),
+            fg_mart.get_name(), fg_school_etc.get_name(), fg_high.get_name(), fg_mid.get_name(), fg_elem.get_name(), fg_subway.get_name(),
+            fg_core_labels.get_name(),
+        ],
+        "subway": [fg_rings.get_name(), fg_link_subway.get_name(), fg_subway.get_name(), fg_lbl_subway.get_name()],
+        "school": [
+            fg_rings.get_name(),
+            fg_link_elem.get_name(), fg_link_mid.get_name(), fg_link_high.get_name(),
+            fg_school_etc.get_name(), fg_high.get_name(), fg_mid.get_name(), fg_elem.get_name(),
+            fg_lbl_school_etc.get_name(), fg_lbl_high.get_name(), fg_lbl_mid.get_name(), fg_lbl_elem.get_name(),
+        ],
+        "elem": [fg_rings.get_name(), fg_link_elem.get_name(), fg_elem.get_name(), fg_lbl_elem.get_name()],
+        "mid": [fg_rings.get_name(), fg_link_mid.get_name(), fg_mid.get_name(), fg_lbl_mid.get_name()],
+        "high": [fg_rings.get_name(), fg_link_high.get_name(), fg_high.get_name(), fg_lbl_high.get_name()],
+        "mart": [fg_rings.get_name(), fg_link_mart.get_name(), fg_mart.get_name(), fg_lbl_mart.get_name()],
+        "academy": [fg_rings.get_name(), fg_academy.get_name(), fg_lbl_academy.get_name()],
+        "conv": [fg_rings.get_name(), fg_conv.get_name(), fg_lbl_conv.get_name()],
+        "hospital": [fg_rings.get_name(), fg_hospital.get_name(), fg_lbl_hospital.get_name()],
+        "pharmacy": [fg_rings.get_name(), fg_pharmacy.get_name(), fg_lbl_pharmacy.get_name()],
+    }
+    all_layer_names = [fg.get_name() for fg in ordered_fgs]
+    link_layer_names = [
+        fg_link_subway.get_name(), fg_link_elem.get_name(), fg_link_mid.get_name(),
+        fg_link_high.get_name(), fg_link_mart.get_name(),
+    ]
+
+    school_shown = len(infra["schools"])
+    school_total = infra["schools_total"]
+    status_labels = {
+        "all": "전체 핵심 요소 표시 중 · 항목 버튼을 누르면 해당 시설만 볼 수 있어요",
+        "subway": f"지하철만 표시 중 ({len(infra['subways'])}/{infra['subways_total']}곳) · 다시 누르면 전체 보기",
+        "school": f"학교 전체 표시 중 ({school_shown}/{school_total}곳) · 다시 누르면 전체 보기",
+        "elem": f"초등학교만 표시 중 ({len(elem_items)}곳) · 다시 누르면 전체 보기",
+        "mid": f"중학교만 표시 중 ({len(mid_items)}곳) · 다시 누르면 전체 보기",
+        "high": f"고등학교만 표시 중 ({len(high_items)}곳) · 다시 누르면 전체 보기",
+        "mart": f"대형마트만 표시 중 ({len(infra['marts'])}/{infra['mart_cnt']}곳) · 다시 누르면 전체 보기",
+        "academy": f"학원만 표시 중 (가까운 {len(infra['academies'])}/{infra['academy_cnt']}곳 · 상위 5곳 라벨) · 다시 누르면 전체 보기",
+        "conv": f"편의점만 표시 중 (가까운 {len(infra['convs'])}/{infra['conv_cnt']}곳 · 상위 5곳 라벨) · 다시 누르면 전체 보기",
+        "hospital": f"병원만 표시 중 (가까운 {len(infra['hospitals'])}/{infra['hospital_cnt']}곳 · 상위 5곳 라벨) · 다시 누르면 전체 보기",
+        "pharmacy": f"약국만 표시 중 (가까운 {len(infra['pharmacies'])}/{infra['pharmacy_cnt']}곳 · 상위 5곳 라벨) · 다시 누르면 전체 보기",
+    }
+
+    pill_defs = [
+        ("all", "전체 보기", "#3C1E1E", True),
+        ("subway", _legend_count_text("지하철", len(infra["subways"]), infra["subways_total"]), INFRA_COLORS["subway"], False),
+        ("school", _legend_count_text("학교 전체", school_shown, school_total), INFRA_COLORS["school"], False),
+        ("elem", f"초교 ({len(elem_items)})", INFRA_COLORS["elem"], False),
+        ("mid", f"중학교 ({len(mid_items)})", INFRA_COLORS["mid"], False),
+        ("high", f"고교 ({len(high_items)})", INFRA_COLORS["high"], False),
+        ("mart", _legend_count_text("대형마트", len(infra["marts"]), infra["mart_cnt"]), INFRA_COLORS["mart"], False),
+        ("academy", _legend_count_text("학원", len(infra["academies"]), infra["academy_cnt"]), INFRA_COLORS["academy"], False),
+        ("conv", _legend_count_text("편의점", len(infra["convs"]), infra["conv_cnt"]), INFRA_COLORS["conv"], False),
+        ("hospital", _legend_count_text("병원", len(infra["hospitals"]), infra["hospital_cnt"]), INFRA_COLORS["hospital"], False),
+        ("pharmacy", _legend_count_text("약국", len(infra["pharmacies"]), infra["pharmacy_cnt"]), INFRA_COLORS["pharmacy"], False),
+    ]
+
+    pills_html_parts = []
+    for key, text, color, is_all in pill_defs:
+        cls = "infra-pill is-active is-all" if is_all else "infra-pill"
+        dot_html = (
+            '<span class="infra-dot" style="background:#FEE500;border:1px solid #FEE500;"></span>'
+            if is_all
+            else f'<span class="infra-dot" style="background:{color};"></span>'
+        )
+        pills_html_parts.append(
+            f'<button type="button" class="{cls}" data-filter="{key}" data-color="{color}" '
+            f'title="클릭하여 {html.escape(text)} 표시">'
+            f'{dot_html}<span>{html.escape(text)}</span></button>'
+        )
+    pills_html = "".join(pills_html_parts)
+
+    injected_css = """
+    <style>
+    @import url('https://fonts.googleapis.com/css2?family=Jua&family=Noto+Sans+KR:wght@400;500;700&display=swap');
+    * { box-sizing: border-box; }
+    html, body {
+        width: 100% !important;
+        height: 100% !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        overflow: hidden !important;
+        background: transparent !important;
+        font-family: 'Noto Sans KR', sans-serif;
+    }
+    body {
+        display: flex !important;
+        flex-direction: column !important;
+        gap: 8px !important;
+        padding: 2px !important;
+    }
+    #infra-toolbar-root {
+        order: 1;
+        flex: 0 0 auto;
+        background: #FFFFFF;
+        border: 2.5px solid #FEE500;
+        border-radius: 18px;
+        padding: 11px 15px 10px 15px;
+        box-shadow: 0 4px 14px rgba(60, 30, 30, 0.08);
+    }
+    .infra-top-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        margin-bottom: 4px;
+    }
+    .infra-map-title {
+        font-family: 'Jua', 'Noto Sans KR', sans-serif;
+        font-size: 1.08rem;
+        color: #3C1E1E;
+    }
+    #infra-status-badge {
+        display: inline-block;
+        font-size: 0.75rem;
+        font-weight: 700;
+        color: #3C1E1E;
+        background: #FFF6BF;
+        border: 1px solid #F0D400;
+        border-radius: 999px;
+        padding: 3px 10px;
+    }
+    .infra-map-summary {
+        font-size: 0.84rem;
+        color: #3C1E1E;
+        margin-bottom: 8px;
+        line-height: 1.4;
+    }
+    .infra-pill-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px;
+    }
+    .infra-anchor-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        background: #FFFBE0;
+        border: 1px dashed #B59B00;
+        border-radius: 999px;
+        padding: 4px 9px;
+        font-size: 0.74rem;
+        font-weight: 700;
+        color: #3C1E1E;
+        cursor: default;
+    }
+    .infra-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        background: #FFFFFF;
+        border: 1.5px solid #D8E2EC;
+        border-radius: 999px;
+        padding: 4px 10px;
+        font-size: 0.77rem;
+        font-weight: 700;
+        color: #3C1E1E;
+        font-family: 'Noto Sans KR', sans-serif;
+        cursor: pointer;
+        transition: all 0.14s ease;
+    }
+    .infra-pill:hover {
+        border-color: #3C1E1E;
+        background: #FFFBEA;
+        transform: translateY(-1px);
+    }
+    .infra-pill.is-active {
+        transform: translateY(-1px);
+        box-shadow: 0 2px 8px rgba(60, 30, 30, 0.22);
+    }
+    .infra-pill.is-active.is-all {
+        background: #3C1E1E;
+        color: #FEE500;
+        border-color: #3C1E1E;
+    }
+    .infra-dot {
+        display: inline-block;
+        width: 9px;
+        height: 9px;
+        border-radius: 50%;
+        flex-shrink: 0;
+        border: 1px solid rgba(255,255,255,0.85);
+    }
+    .folium-map {
+        order: 2;
+        flex: 1 1 auto !important;
+        width: 100% !important;
+        height: auto !important;
+        min-height: 360px !important;
+        border-radius: 18px !important;
+        border: 3px solid #FFFFFF !important;
+        box-shadow: 0 6px 18px rgba(60, 30, 30, 0.12) !important;
+        overflow: hidden !important;
+    }
+    @media (max-width: 640px) {
+        #infra-toolbar-root { padding: 9px 11px; }
+        .infra-map-title { font-size: 0.96rem; }
+        .infra-pill { padding: 4px 8px; font-size: 0.72rem; }
+    }
+    </style>
+    """
+
+    toolbar_html = (
+        '<div id="infra-toolbar-root">'
+        '<div class="infra-top-row">'
+        f'<div class="infra-map-title">🗺️ {html.escape(search_keyword)} 주변 생활 입지 한눈에 보기 (클릭 필터)</div>'
+        '<span id="infra-status-badge">전체 핵심 요소 표시 중 · 항목 버튼을 누르면 해당 시설만 볼 수 있어요</span>'
+        '</div>'
+        f'<div class="infra-map-summary"><b>핵심 거리:</b> {html.escape(sub_brief)} · {html.escape(sc_brief)} · {html.escape(mart_brief)}</div>'
+        '<div class="infra-pill-row">'
+        '<span class="infra-anchor-chip" title="거리 비교를 위해 항상 지도에 고정됩니다">★ 검색단지 고정</span>'
+        f'{pills_html}'
+        '</div>'
+        '</div>'
+    )
+
+    js_template = """
+    <script>
+    (function() {
+        var MAP_NAME = __MAP_NAME__;
+        var ALL_LAYERS = __ALL_LAYERS__;
+        var LINK_LAYERS = __LINK_LAYERS__;
+        var FILTER_MAP = __FILTER_MAP__;
+        var STATUS_LABELS = __STATUS_LABELS__;
+        var activeFilter = "all";
+        var tries = 0;
+
+        function setPillVisual(btn, active) {
+            var color = btn.getAttribute("data-color") || "#3C1E1E";
+            var isAll = btn.getAttribute("data-filter") === "all";
+            var dot = btn.querySelector(".infra-dot");
+            if (active) {
+                btn.classList.add("is-active");
+                if (isAll) {
+                    btn.style.background = "#3C1E1E";
+                    btn.style.borderColor = "#3C1E1E";
+                    btn.style.color = "#FEE500";
+                    if (dot) dot.style.background = "#FEE500";
+                } else {
+                    btn.style.background = color;
+                    btn.style.borderColor = color;
+                    btn.style.color = "#FFFFFF";
+                    if (dot) dot.style.background = "#FFFFFF";
+                }
+            } else {
+                btn.classList.remove("is-active");
+                btn.style.background = "#FFFFFF";
+                btn.style.borderColor = "#D8E2EC";
+                btn.style.color = "#3C1E1E";
+                if (dot) dot.style.background = isAll ? "#FEE500" : color;
+            }
+        }
+
+        function applyFilter(mapObj, key) {
+            if (!FILTER_MAP[key]) key = "all";
+            activeFilter = key;
+            var keep = {};
+            FILTER_MAP[key].forEach(function(nm) { keep[nm] = true; });
+
+            mapObj.closePopup();
+            ALL_LAYERS.forEach(function(nm) {
+                var layer = window[nm];
+                if (!layer) return;
+                if (keep[nm]) {
+                    if (!mapObj.hasLayer(layer)) mapObj.addLayer(layer);
+                } else {
+                    if (mapObj.hasLayer(layer)) mapObj.removeLayer(layer);
+                }
+            });
+            LINK_LAYERS.forEach(function(nm) {
+                var layer = window[nm];
+                if (layer && mapObj.hasLayer(layer) && typeof layer.bringToBack === "function") {
+                    layer.bringToBack();
+                }
+            });
+
+            var buttons = document.querySelectorAll(".infra-pill");
+            buttons.forEach(function(btn) {
+                setPillVisual(btn, btn.getAttribute("data-filter") === key);
+            });
+            var badge = document.getElementById("infra-status-badge");
+            if (badge && STATUS_LABELS[key]) {
+                badge.textContent = STATUS_LABELS[key];
+            }
+        }
+
+        function init() {
+            var mapObj = window[MAP_NAME];
+            var ready = !!mapObj && ALL_LAYERS.every(function(nm) { return !!window[nm]; });
+            if (!ready && tries < 40) {
+                tries += 1;
+                setTimeout(init, 50);
+                return;
+            }
+            if (!mapObj) return;
+
+            var tb = document.getElementById("infra-toolbar-root");
+            if (tb && tb.parentElement !== document.body) {
+                document.body.insertBefore(tb, document.body.firstChild);
+            } else if (tb && document.body.firstChild !== tb) {
+                document.body.insertBefore(tb, document.body.firstChild);
+            }
+
+            var buttons = document.querySelectorAll(".infra-pill");
+            buttons.forEach(function(btn) {
+                setPillVisual(btn, btn.getAttribute("data-filter") === "all");
+                btn.addEventListener("click", function() {
+                    var targetKey = btn.getAttribute("data-filter");
+                    if (targetKey !== "all" && targetKey === activeFilter) {
+                        applyFilter(mapObj, "all");
+                    } else {
+                        applyFilter(mapObj, targetKey);
+                    }
+                });
+            });
+
+            applyFilter(mapObj, "all");
+            setTimeout(function() { mapObj.invalidateSize(); }, 100);
+            window.addEventListener("resize", function() {
+                mapObj.invalidateSize();
+            });
+        }
+
+        if (document.readyState === "loading") {
+            document.addEventListener("DOMContentLoaded", init);
+        } else {
+            init();
+        }
+    })();
+    </script>
+    """
+    injected_js = (
+        js_template
+        .replace("__MAP_NAME__", json.dumps(m.get_name()))
+        .replace("__ALL_LAYERS__", json.dumps(all_layer_names))
+        .replace("__LINK_LAYERS__", json.dumps(link_layer_names))
+        .replace("__FILTER_MAP__", json.dumps(filter_map))
+        .replace("__STATUS_LABELS__", json.dumps(status_labels, ensure_ascii=False))
+    )
+
+    raw_html = m.get_root().render()
+    raw_html = raw_html.replace("</head>", injected_css + "\n</head>", 1)
+    raw_html = raw_html.replace("</body>", toolbar_html + "\n</body>", 1)
+    if "</html>" in raw_html:
+        parts = raw_html.rsplit("</html>", 1)
+        raw_html = parts[0] + injected_js + "\n</html>" + parts[1]
+    else:
+        raw_html = raw_html + injected_js
+    return raw_html
 
 
 def calc_target_insights(target_all_df: pd.DataFrame, nearby_all_df: pd.DataFrame) -> dict:
@@ -991,7 +1469,6 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-# 카카오톡 모티브 밝고 귀여운 라이트 UI + PC·Mac 사이드바 고정 + 입지 지도 메인 스타일
 st.markdown(
     """
     <style>
@@ -1135,7 +1612,6 @@ st.markdown(
         box-shadow: 0 2px 8px rgba(60, 30, 30, 0.06) !important;
     }
 
-    /* 서브: 항목별 간결 요약 카드 (3x2 균형 배치) */
     .kakao-infra-grid {
         display: grid;
         grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -1183,46 +1659,6 @@ st.markdown(
         line-height: 1.3;
     }
 
-    /* 메인: 입지 지도 상단 통합 설명·범례 헤더 */
-    .kakao-infra-map-head {
-        background: #FFFFFF;
-        border: 2.5px solid #FEE500;
-        border-radius: 18px;
-        padding: 12px 16px;
-        margin: 2px 0 8px 0;
-        box-shadow: 0 4px 14px rgba(60, 30, 30, 0.08);
-    }
-    .kakao-infra-map-title {
-        font-family: 'Jua', 'Noto Sans KR', sans-serif;
-        font-size: 1.12rem;
-        color: #3C1E1E;
-        margin-bottom: 4px;
-    }
-    .kakao-infra-map-summary {
-        font-size: 0.87rem;
-        color: #3C1E1E;
-        margin-bottom: 8px;
-        line-height: 1.45;
-    }
-    .kakao-legend-row {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 6px;
-    }
-    .kakao-legend-pill {
-        display: inline-flex;
-        align-items: center;
-        gap: 5px;
-        background: #F8FAFC;
-        border: 1px solid #E2E8F0;
-        border-radius: 999px;
-        padding: 3px 9px;
-        font-size: 0.76rem;
-        font-weight: 700;
-        color: #3C1E1E;
-    }
-
-    /* 객관 체크 포인트 2단 말풍선 */
     .kakao-pos-bubble {
         background: #FFF6BF;
         border: 2px solid #FEE500;
@@ -1482,7 +1918,7 @@ if st.session_state.searched and address:
         tooltip=f"[검색 대상] {matched_label}",
         icon=folium.Icon(color="red", icon="star", prefix="fa"),
     ).add_to(m)
-    safe_target = html.escape(str(target_name))
+    safe_target = html.escape(clean_search_keyword(target_name))
     folium.Marker(
         [center_lat, center_lon],
         icon=folium.DivIcon(
@@ -1564,7 +2000,6 @@ if st.session_state.searched and address:
     insights = calc_target_insights(target_all_df, nearby_all_df)
     infra = get_living_infra(center_lat, center_lon)
 
-    # ① 시세·수급 핵심 판단 지표
     st.subheader(f"📊 {search_keyword} 시세·수급 핵심 지표 (체크 필터 무관 · 전체 DB 기준)")
     m1, m2, m3, m4 = st.columns(4)
 
@@ -1629,7 +2064,7 @@ if st.session_state.searched and address:
             else:
                 st.info("월별 추이를 그릴 거래 날짜 데이터가 없습니다.")
 
-    # ② 역세권·생활 입지: 서브 요약 카드(3x2) → 메인 입지 시각화 지도
+    # ② 역세권·생활 입지: 서브 요약 카드(3x2) → 메인 클릭 필터 지도
     st.subheader("📍 역세권·생활 입지 시각화 (카카오 로컬 API · 24시간 캐시)")
     if infra["ok"]:
         sub = infra["subway"]
@@ -1664,7 +2099,6 @@ if st.session_state.searched and address:
             mart_sub = "대형마트 거리 별도 확인"
             mart_brief = "🛒 반경 1.5km 내 대형마트 없음"
 
-        # 서브 역할: 3x2 균형 요약 카드 (지도 마커 색상 점과 1:1 매칭)
         sub_cards = [
             ([INFRA_COLORS["subway"]], "최단 지하철역 (2km)", sub_val, sub_sub),
             ([INFRA_COLORS["elem"]], "학교 현황 (1km)", sc_val, sc_sub),
@@ -1687,51 +2121,21 @@ if st.session_state.searched and address:
             )
         st.markdown(f'<div class="kakao-infra-grid">{"".join(cards_html)}</div>', unsafe_allow_html=True)
 
-        # 메인 역할: 지도 상단 통합 설명·범례 바 + 큰 입지 시각화 지도
-        def _legend_text(label, shown, total):
-            if total > shown:
-                return f"{label} ({shown}/{total})"
-            return f"{label} ({total})"
-
-        legend_items = [
-            ("#FEE500", "★ 검색단지", "#3C1E1E"),
-            (INFRA_COLORS["subway"], _legend_text("지하철", len(infra["subways"]), infra["subways_total"]), "#FFFFFF"),
-            (INFRA_COLORS["elem"], f"초교 ({infra['elem_cnt']})", "#FFFFFF"),
-            (INFRA_COLORS["mid"], f"중학교 ({infra['mid_cnt']})", "#FFFFFF"),
-            (INFRA_COLORS["high"], f"고교 ({infra['high_cnt']})", "#FFFFFF"),
-            (INFRA_COLORS["mart"], _legend_text("대형마트", len(infra["marts"]), infra["mart_cnt"]), "#FFFFFF"),
-            (INFRA_COLORS["academy"], _legend_text("학원", len(infra["academies"]), infra["academy_cnt"]), "#FFFFFF"),
-            (INFRA_COLORS["conv"], _legend_text("편의점", len(infra["convs"]), infra["conv_cnt"]), "#FFFFFF"),
-            (INFRA_COLORS["hospital"], _legend_text("병원", len(infra["hospitals"]), infra["hospital_cnt"]), "#FFFFFF"),
-            (INFRA_COLORS["pharmacy"], _legend_text("약국", len(infra["pharmacies"]), infra["pharmacy_cnt"]), "#FFFFFF"),
-        ]
-        legend_html = "".join(
-            f'<span class="kakao-legend-pill">'
-            f'<span class="kakao-dot" style="background:{bg};border:1px solid {bd};"></span>'
-            f'{html.escape(txt)}</span>'
-            for bg, txt, bd in legend_items
+        # 메인 역할: 클릭 가능한 항목 필터 버튼 바 + 즉시 전환 Folium 지도
+        infra_panel_html = build_interactive_infra_html(
+            center_lat=center_lat,
+            center_lon=center_lon,
+            target_name=target_name,
+            search_keyword=search_keyword,
+            infra=infra,
+            sub_brief=sub_brief,
+            sc_brief=sc_brief,
+            mart_brief=mart_brief,
         )
-
-        st.markdown(
-            f'<div class="kakao-infra-map-head">'
-            f'<div class="kakao-infra-map-title">🗺️ {html.escape(search_keyword)} 주변 생활 입지 한눈에 보기 (지도 메인)</div>'
-            f'<div class="kakao-infra-map-summary"><b>핵심 거리:</b> {html.escape(sub_brief)} · {html.escape(sc_brief)} · {html.escape(mart_brief)}</div>'
-            f'<div class="kakao-legend-row">{legend_html}</div>'
-            f'</div>',
-            unsafe_allow_html=True,
-        )
-
-        infra_map = build_living_infra_map(center_lat, center_lon, target_name, infra)
-        st_folium(
-            infra_map,
-            use_container_width=True,
-            height=560,
-            returned_objects=[],
-            key="living_infra_map",
-        )
+        components.html(infra_panel_html, height=690, scrolling=False)
         st.caption(
-            "※ 지도의 모든 거리·도보 시간은 직선거리 기준 추정치이며 실제 신호 대기·경사에 따라 차이가 있을 수 있습니다. "
-            "핀을 누르면 상세 정보와 카카오맵 링크가 열리며, 지도 오른쪽 위 레이어 버튼으로 항목별 표시를 켜고 끌 수 있습니다."
+            "※ 위 버튼(지하철·학교 전체·초교·중학교·고교·대형마트·학원·편의점·병원·약국)을 누르면 해당 항목만 지도에 표시되며, "
+            "선택한 버튼을 다시 누르거나 '전체 보기'를 누르면 모두 다시 표시됩니다. 거리·도보 시간은 직선거리 기준 추정치입니다."
         )
     else:
         st.info(infra["error"])

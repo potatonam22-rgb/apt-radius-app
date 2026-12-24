@@ -58,7 +58,7 @@ def classify_area(area_m2: float) -> str:
 
 
 def format_krw_price(price_man) -> str:
-    """만원 단위 정수를 '5억 7천 6백만원' 형식으로 변환"""
+    """만원 단위 정수를 '3억 6510만원' 형식으로 변환"""
     try:
         val = int(round(float(price_man)))
     except (ValueError, TypeError):
@@ -70,30 +70,33 @@ def format_krw_price(price_man) -> str:
     eok = val // 10000
     rest = val % 10000
 
-    parts = []
+    if eok > 0 and rest > 0:
+        return f"{eok}억 {rest}만원"
     if eok > 0:
-        parts.append(f"{eok}억")
+        return f"{eok}억원"
+    return f"{rest}만원"
 
-    if rest > 0:
-        cheon = rest // 1000
-        baek = (rest % 1000) // 100
-        sip = (rest % 100) // 10
-        il = rest % 10
 
-        sub_parts = []
-        if cheon > 0:
-            sub_parts.append(f"{cheon}천")
-        if baek > 0:
-            sub_parts.append(f"{baek}백")
-        if sip > 0:
-            sub_parts.append(f"{sip}십")
-        if il > 0:
-            sub_parts.append(f"{il}")
+def visual_len(text: str) -> int:
+    """한글·기호는 2, 영문·숫자·공백은 1로 시각적 글자 폭 계산"""
+    return sum(2 if ord(ch) > 127 else 1 for ch in str(text))
 
-        parts.append(" ".join(sub_parts) + "만원")
-        return " ".join(parts)
-    else:
-        return " ".join(parts) + "원"
+
+def calc_col_width(
+    values,
+    header: str,
+    px_per_unit: float = 6.6,
+    padding: int = 16,
+    min_w: int = 44,
+    max_w: int = 200,
+) -> int:
+    """헤더와 데이터 중 가장 긴 시각적 글자 수에 맞춰 열 너비(px) 산출"""
+    max_units = visual_len(header)
+    for v in values:
+        u = visual_len(v)
+        if u > max_units:
+            max_units = u
+    return int(min(max(max_units * px_per_unit + padding, min_w), max_w))
 
 
 def geocode_address(query: str):
@@ -120,7 +123,7 @@ def geocode_address(query: str):
 
 
 def format_trade_df(df: pd.DataFrame) -> pd.DataFrame:
-    """지정한 7개 컬럼 순서와 한글 이름, 한글 금액 표기로 표 데이터 변환"""
+    """지정한 7개 컬럼 순서와 한글 이름, 숫자형 억/만원 금액 표기로 변환"""
     out = df.sort_values(by="deal_date", ascending=False).reset_index(drop=True).copy()
     out["No."] = out.index + 1
     out["실거래가_표기"] = out["price_man"].apply(format_krw_price)
@@ -154,15 +157,31 @@ def render_trade_table(
     selectable: bool = False,
     key: str = None,
 ):
+    area_strs = [
+        f"{float(v):.2f} ㎡" if pd.notna(v) else "-"
+        for v in display_df["전용 면적"]
+    ]
+    w_no = calc_col_width(display_df["No."], "No.", px_per_unit=6.5, padding=16, min_w=44, max_w=64)
+    w_apt = calc_col_width(display_df["아파트 이름"], "아파트 이름", px_per_unit=6.6, padding=18, min_w=95, max_w=190)
+    w_type = calc_col_width(display_df["거래 구분"], "거래 구분", px_per_unit=6.6, padding=14, min_w=68, max_w=90)
+    w_area = calc_col_width(area_strs, "전용 면적", px_per_unit=6.6, padding=14, min_w=72, max_w=95)
+    w_price = calc_col_width(display_df["실거래가"], "실거래가", px_per_unit=6.6, padding=16, min_w=82, max_w=125)
+    w_date = calc_col_width(display_df["거래 날짜"], "거래 날짜", px_per_unit=6.6, padding=16, min_w=88, max_w=105)
+    w_link = calc_col_width(["보러가기"], "매물 및 호가 보러가기", px_per_unit=6.5, padding=14, min_w=90, max_w=148)
+
     kwargs = dict(
         hide_index=True,
         column_config={
-            "No.": st.column_config.NumberColumn("No.", width="small"),
-            "전용 면적": st.column_config.NumberColumn("전용 면적", format="%.2f ㎡"),
-            "실거래가": st.column_config.TextColumn("실거래가"),
+            "No.": st.column_config.NumberColumn("No.", width=w_no),
+            "아파트 이름": st.column_config.TextColumn("아파트 이름", width=w_apt),
+            "거래 구분": st.column_config.TextColumn("거래 구분", width=w_type),
+            "전용 면적": st.column_config.NumberColumn("전용 면적", format="%.2f ㎡", width=w_area),
+            "실거래가": st.column_config.TextColumn("실거래가", width=w_price),
+            "거래 날짜": st.column_config.TextColumn("거래 날짜", width=w_date),
             "매물 및 호가 보러가기": st.column_config.LinkColumn(
                 "매물 및 호가 보러가기",
                 display_text="보러가기",
+                width=w_link,
             ),
         },
         width="stretch",
@@ -175,7 +194,48 @@ def render_trade_table(
     return st.dataframe(display_df, **kwargs)
 
 
-st.set_page_config(page_title="호가에 속지말자! 실거래가 시세 분석", layout="wide")
+st.set_page_config(
+    page_title="호가에 속지말자! 실거래가 시세 분석",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+
+# PC·Mac에서 사이드바 고정(자동 숨김/접기 버튼 제거) + 표 가독성을 위한 여백 최적화
+st.markdown(
+    """
+    <style>
+    @media (min-width: 769px) {
+        section[data-testid="stSidebar"] {
+            min-width: 240px !important;
+            max-width: 255px !important;
+            width: 245px !important;
+            transform: none !important;
+            position: relative !important;
+            display: block !important;
+            visibility: visible !important;
+        }
+        section[data-testid="stSidebar"][aria-expanded="false"] {
+            margin-left: 0 !important;
+            transform: none !important;
+            visibility: visible !important;
+        }
+        [data-testid="stSidebarCollapseButton"],
+        [data-testid="stExpandSidebarButton"],
+        [data-testid="collapsedControl"],
+        [data-testid="stSidebarHeader"] button {
+            display: none !important;
+        }
+    }
+    .block-container {
+        padding-top: 2rem !important;
+        padding-left: 1.2rem !important;
+        padding-right: 1.2rem !important;
+        max-width: 100% !important;
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
 
 if "searched" not in st.session_state:
     st.session_state.searched = False
@@ -272,24 +332,28 @@ if st.session_state.searched and address:
         name="위성지도",
         overlay=False,
         control=True,
+        show=True,
     ).add_to(m)
     folium.TileLayer(
         tiles="OpenStreetMap",
         name="일반지도",
         overlay=False,
         control=True,
+        show=False,
     ).add_to(m)
 
+    # 반경 원: 굵기 2배(weight=4) + 파란색(#0066FF)
     folium.Circle(
         location=[center_lat, center_lon],
         radius=radius_km * 1000,
-        color="#FFD700",
-        weight=2,
+        color="#0066FF",
+        weight=4,
         fill=True,
-        fill_color="#FFD700",
+        fill_color="#0066FF",
         fill_opacity=0.06,
     ).add_to(m)
 
+    # 주변 아파트 마커: 보라색(#9333EA)
     for _, row in nearby_df.head(200).iterrows():
         price_str = format_krw_price(row["price_man"])
         popup = f"{row['apt_name']} | {row['trade_type']} | {price_str} | {row['area_m2']}㎡ | {row['거리(km)']}km"
@@ -300,8 +364,8 @@ if st.session_state.searched and address:
             color="#FFFFFF",
             weight=1,
             fill=True,
-            fill_color="#00E5FF",
-            fill_opacity=0.85,
+            fill_color="#9333EA",
+            fill_opacity=0.9,
         ).add_to(m)
 
     folium.Circle(
@@ -336,7 +400,7 @@ if st.session_state.searched and address:
     folium.LayerControl(position="topright").add_to(m)
     st_folium(m, use_container_width=True, height=480, returned_objects=[])
 
-    # [하단 2단] 왼쪽: 검색 아파트 / 오른쪽: 주변 단지 (높이 동일 정렬)
+    # [하단 2단] 왼쪽: 검색 아파트 / 오른쪽: 주변 단지
     col1, col2 = st.columns(2)
     selected_apt_name = None
 
